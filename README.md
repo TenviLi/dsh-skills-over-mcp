@@ -172,7 +172,7 @@ POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
 
 ```bash
 npm install            # 依赖
-npm test               # node --test，33 项
+npm test               # node --test，36 项
 npm run test:watch     # 改代码时
 npm run test:coverage  # node 自带的覆盖率，无额外依赖
 ```
@@ -187,7 +187,7 @@ npm run test:coverage  # node 自带的覆盖率，无额外依赖
 | `frontmatter.test.mjs` | 子集解析：嵌套、CRLF、引号/数字/布尔、注释 |
 | `digest.test.mjs` | `sha256:` 格式，按原始字节而非字符串 |
 | `config.test.mjs` | `Config` 的默认值——新装就是跑这套默认 |
-| `provider.test.mjs` | **进程内假 MCP 服务器**跑通发现→校验→物化；含路径穿越与内容篡改 |
+| `provider.test.mjs` | **进程内假 MCP 服务器**跑通发现→校验→物化；含路径穿越、内容篡改，以及官方 conformance 的 `no-prefetch` 要求（列清单不得读文件） |
 
 `provider.test.mjs` 里的假服务器只答扩展的三个方法，用来证明两件不能出错的事：清单指向技能目录之外的文件**不会被写出**，摘要不再匹配的技能**不会被加载**。
 

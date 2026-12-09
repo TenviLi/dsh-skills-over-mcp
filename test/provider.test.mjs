@@ -203,6 +203,37 @@ describe('the provider against a live fake server', () => {
     assert.equal(written, NOTES)
   })
 
+  it('lists without reading any skill file, as the conformance suite requires of a host', async () => {
+    // `sep-2640-client-no-prefetch`: a host MUST NOT retrieve a skill file
+    // before the skill is loaded. Listing is a manifest read, not a fetch.
+    const fresh = await fakeServer()
+    try {
+      const { provider } = await activate({ ...withServer(fresh.url), cacheDir })
+      const before = fresh.calls.length
+      await provider.list({})
+      const during = fresh.calls.slice(before)
+      assert.ok(during.includes('skills/list'))
+      assert.equal(during.includes('resources/read'), false, 'listing must not read a file')
+    } finally {
+      await fresh.close()
+    }
+  })
+
+  it('reads a file only when the skill is loaded', async () => {
+    const fresh = await fakeServer()
+    try {
+      const { provider } = await activate({ ...withServer(fresh.url), cacheDir })
+      const observation = await provider.list({})
+      const candidate = (Array.isArray(observation) ? observation : observation.candidates)[0]
+      const before = fresh.calls.length
+      await provider.get(candidate, {})
+      const during = fresh.calls.slice(before)
+      assert.ok(during.includes('resources/read'), 'loading is what reads')
+    } finally {
+      await fresh.close()
+    }
+  })
+
   it('skips a skill whose file is larger than maxFileBytes', async () => {
     const { provider } = await activate({ ...withServer(server.url, { maxFileBytes: 4 }), cacheDir })
     const observation = await provider.list({})

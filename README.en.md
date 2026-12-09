@@ -172,7 +172,7 @@ POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
 
 ```bash
 npm install            # dependencies
-npm test               # node --test, 33 checks
+npm test               # node --test, 36 checks
 npm run test:watch     # while editing
 npm run test:coverage  # Node's own coverage, no extra dependency
 ```
