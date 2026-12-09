@@ -157,9 +157,25 @@ POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
 ## 开发
 
 ```bash
-npm install                # 依赖
-node test/selftest.mjs     # 自检：校验、front matter、命名、配置解析
+npm install            # 依赖
+npm test               # node --test，33 项
+npm run test:watch     # 改代码时
+npm run test:coverage  # node 自带的覆盖率，无额外依赖
 ```
+
+测试用 Node 自带的 `node --test`，不装 vitest：插件是纯 JS 零构建，`node --test` 已经给了分组、`--watch` 和 `--experimental-test-coverage`。
+
+覆盖的是**决定技能能不能加载的那条路**：
+
+| 文件 | 测什么 |
+| --- | --- |
+| `verify.test.mjs` | 摘要、字节数、前置元数据逐字段比对；生成型技能与缺失条目 |
+| `frontmatter.test.mjs` | 子集解析：嵌套、CRLF、引号/数字/布尔、注释 |
+| `digest.test.mjs` | `sha256:` 格式，按原始字节而非字符串 |
+| `config.test.mjs` | `Config` 的默认值——新装就是跑这套默认 |
+| `provider.test.mjs` | **进程内假 MCP 服务器**跑通发现→校验→物化；含路径穿越与内容篡改 |
+
+`provider.test.mjs` 里的假服务器只答扩展的三个方法，用来证明两件不能出错的事：清单指向技能目录之外的文件**不会被写出**，摘要不再匹配的技能**不会被加载**。
 
 结构：
 
@@ -169,6 +185,7 @@ node test/selftest.mjs     # 自检：校验、front matter、命名、配置解
 | `mcp.js` | 官方 MCP 客户端封装 + SHA-256 / size / frontmatter 校验 |
 | `client.js` | 浏览器半边：设置页（审计面板 + 表单） |
 | `docs/DETAIL.md` | 插件管理器里的详情页 |
+| `test/*.test.mjs` | `node --test` 用例，含进程内假服务器 |
 
 ## 许可
 

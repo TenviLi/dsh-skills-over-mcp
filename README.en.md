@@ -157,9 +157,14 @@ POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
 ## Development
 
 ```bash
-npm install                # dependencies
-node test/selftest.mjs     # verification, front matter, naming, config parsing
+npm install            # dependencies
+npm test               # node --test, 33 checks
+npm run test:watch     # while editing
+npm run test:coverage  # Node's own coverage, no extra dependency
 ```
+
+Tests run on Node's built-in `node --test` rather than vitest: the plugin is plain JavaScript with no build, and `node --test` already gives grouping, `--watch` and `--experimental-test-coverage`.
+
 
 Layout:
 
@@ -169,6 +174,7 @@ Layout:
 | `mcp.js` | The official MCP client, plus the SHA-256 / size / frontmatter check |
 | `client.js` | Browser half: the settings page (audit panel and forms) |
 | `docs/DETAIL.md` | The detail page shown in Plugin Manager |
+| `test/*.test.mjs` | `node --test` cases, including the in-process fake server |
 
 ## License
 

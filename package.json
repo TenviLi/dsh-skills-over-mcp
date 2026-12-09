@@ -64,7 +64,9 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node test/selftest.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:watch": "node --test --watch test/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage test/*.test.mjs"
   },
   "engines": {
     "node": ">=22"

@@ -32,8 +32,11 @@ jobs:
           node --check mcp.js
           node --check client.js
 
-      - name: Self-test
-        run: node test/selftest.mjs
+      - name: Tests
+        run: npm test
+
+      - name: Coverage
+        run: npm run test:coverage
 
       - name: The bundle loads and declares its schema
         run: |
