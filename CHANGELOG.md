@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- `engines.dsh` is `>=0.2.0-rc.1` rather than a list of rc lines copied from another manifest. The manager rejects an install whose range the running version misses, so this is a gate and not metadata; the value was confirmed by installing against it.
+- Both READMEs gain a Contributing section.
+
 ## 1.1.0
 
 - **`${NAME}` in a header value** expands from the environment, so a gateway key is written once and never in the patch's own text. A name that is not set is left as written, rather than becoming an empty string.
