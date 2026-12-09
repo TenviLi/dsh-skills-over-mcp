@@ -200,6 +200,23 @@ describe('the action route', () => {
     assert.match(res.json.error, /no configured server/)
   })
 
+  it('probes a server and reports what it measured', async () => {
+    await activate({ servers: [], cacheDir })
+    const res = await call(ACT, { method: 'POST', body: { action: 'probe' } })
+    // No servers configured, so nothing to measure — but the shape still holds.
+    assert.equal(res.status, 200)
+    assert.equal(Array.isArray(res.json.measurements), true)
+    assert.equal(typeof res.json.status.audit.held, 'number')
+  })
+
+  it('probes one named server, and says so when it does not exist', async () => {
+    await activate({ servers: [], cacheDir })
+    const res = await call(ACT, { method: 'POST', body: { action: 'probe', name: 'nope' } })
+    assert.equal(res.json.measurements.length, 1)
+    assert.equal(res.json.measurements[0].ok, false)
+    assert.match(res.json.measurements[0].error, /no such server/)
+  })
+
   it('refuses a method other than POST', async () => {
     await activate({ servers: [], cacheDir })
     const res = await call(ACT)

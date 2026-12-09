@@ -75,6 +75,7 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
+| `verifyEveryLoad` | `true` | 每次加载都哈希比对。关掉＝首次见到这个版本时校验，之后信任 |
 | `namespace` | `true` | 技能名前加服务器前缀，两个服务器不会互相遮蔽 |
 | `materialize` | `true` | 把加载过的技能文件写入缓存，正文才能引用 `references/…` |
 | `allowDynamic` | `false` | 是否加载"内容动态生成、无法校验"的技能 |
@@ -114,6 +115,7 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 
 - **每次加载都校验**：字节做 SHA-256、比对字节数，`SKILL.md` 的前置元数据与条目**逐字段**比对。这是规范放在 host 身上的义务，不是服务器的。
 - 不符时按规范的方式恢复：用 `skills/get` 只刷新**那一个**技能再读一次，不重新枚举整个目录。
+- **可选「校验一次、之后信任」**（`verifyEveryLoad: false`）：省掉每次加载的哈希，代价是技能内容事后被改不会被发现。信任按 `uri@digest` 记账，清单换了摘要就重新校验——不是按时间或次数。
 - 生成型技能（`"resources": "dynamic"`）不发布摘要，**默认拒绝**；`allowDynamic` 才放行。
 - `disable-model-invocation` 的技能不进模型目录，仍对用户可用。
 - `allowed-tools` 被**忽略**——规范要求 host 对 MCP 来源的技能忽略它，远端填这个字段是在请求本机更高的权限。
@@ -135,6 +137,7 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 - **审计日志**记下每一次 JSON-RPC 调用：`server/discover` 协商到哪个版本、`skills/list` 回了几条几个文件、`resources/read` 取了哪个 URI 多少字节、校验通过还是被拒、文件写了几个——都带耗时。
 - 环形缓冲（默认 500 条），可选镜像成 JSONL，一行一条，`jq` 和日志收集器都能直接读。
 - 密钥**只记名字不记值**：请求头里的网关密钥永远不会进日志；正文默认不记，开了也会先把 `authorization`/`token`/`api-key`/`cookie` 这类字段替换掉。
+- **连通性探测**：一键测每个服务器的连接耗时和 `skills/list` 往返，结果留在服务器卡上（`10ms` 这种），保留最近 20 次采样。目录告诉你服务器发布过什么，探测告诉你它**现在**还健康吗。
 - 每个技能的**加载次数、最后加载时间、被拒次数**。
 - 面板显示每个服务器协商到的协议版本、是否声明扩展与 `directoryRead`、每个技能的文件表（含摘要前 8 位）与前置元数据。
 - 三个只读路由把同一份数据暴露给脚本：`status`、`config`、`act`。
@@ -160,6 +163,7 @@ GET    /api/dsh-skills-over-mcp/config
 POST   /api/dsh-skills-over-mcp/act    {"action":"refresh"}
                                        {"action":"verify","name":"…"}
                                        {"uri":"skill://…/SKILL.md"}
+                                       {"action":"probe"} | {"action":"probe","name":"…"}
 GET    /api/dsh-skills-over-mcp/log    ?limit=&kind=&server=&level=&since=
 DELETE /api/dsh-skills-over-mcp/log    清空内存里的记录
 ```
@@ -178,6 +182,7 @@ curl -s 'localhost:PORT/api/dsh-skills-over-mcp/log?level=warn&limit=50' | jq -r
 - **前置元数据按子集解析**：顶层标量和一层嵌套。锚点、别名、块标量不解释；解析不出来的值会让该技能**校验失败**，而不是放行。
 - **没有审批弹窗**。harness 没有可供 provider 绑定摘要的逐技能审批界面，所以校验发生在每次加载，而不是审批时一次。
 - **生成型技能无法校验**，除非 `allowDynamic` 允许。
+- **`verifyEveryLoad: false` 是一条真实的取舍**：它把「每次加载都证明字节没变」换成「这个版本证明过一次」。已经验证过的版本被服务器悄悄替换、而清单也跟着改了，这个模式**不会**发现。默认是每次校验，理由见上面那条警告。
 - **日志会记下服务器地址**（不含请求头的值）。贴出来之前自己看一眼。
 - **`directoryRead` 只做检测，未实际调用**——物化后的副本已经让模型能用普通文件工具列目录。
 

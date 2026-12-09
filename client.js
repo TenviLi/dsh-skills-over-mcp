@@ -62,6 +62,12 @@ window.__ModuleLoader__.load({
         byUri: '按 URI 加载',
         byUriHint: '目录可能只列出一部分，或根本没列。知道 URI 时可以直接加载并校验。',
         load: '加载',
+        probe: '探测',
+        probeFailed: '探测失败',
+        lastProbe: '上次探测',
+        verifyEveryLoad: '每次加载都校验',
+        verifyOnce: '只在首次见到这个版本时校验',
+        verifyEveryLoadHint: '关掉后用「校验一次、之后信任」：更快，但技能内容事后被改不会被发现。',
         audit: '审计日志',
         auditHint: '每一次调用和每个服务器的回答。密钥只记名字，不记值；正文默认不记。',
         auditEmpty: '还没有记录。读一次目录或加载一个技能就会出现。',
@@ -289,11 +295,13 @@ window.__ModuleLoader__.load({
       const { server, onTest, busyName, results } = props
       const state = !server.enabled ? 'off' : server.error !== undefined ? 'bad' : server.connected ? 'ok' : 'idle'
       const glyph = state === 'ok' ? '●' : state === 'bad' ? '✕' : state === 'off' ? '○' : '…'
+      const lat = server.latency
       const chips = [
         server.enabled ? undefined : 'disabled',
         server.connected ? server.era : 'not connected',
         server.skillsExtension === false ? 'no skills extension' : undefined,
         server.directoryRead ? 'directoryRead' : undefined,
+        lat === undefined ? undefined : lat.ok === false ? t('probeFailed') : `${lat.ms}ms`,
       ].filter(Boolean)
       const loads = server.skills.reduce((n, s) => n + (s.uses?.loads ?? 0), 0)
       return h(
@@ -305,6 +313,16 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontSize: 13 } }, glyph),
           h('strong', { style: { fontFamily: MONO, fontSize: 13 } }, server.name),
           h(Muted, null, `${server.skills.length} skill(s) · ${loads} load(s) · ` + chips.join(' · ')),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => props.onProbe(server.name),
+              title: lat === undefined ? '' : `${t('lastProbe')}: ${lat.at}`,
+              style: { marginLeft: 'auto', fontSize: 10.5, padding: '1px 7px', cursor: 'pointer' },
+            },
+            props.probing === server.name ? '…' : t('probe'),
+          ),
         ),
         server.error === undefined
           ? null
@@ -556,6 +574,7 @@ window.__ModuleLoader__.load({
         namespace: config.namespace !== false,
         allowDynamic: config.allowDynamic === true,
         materialize: config.materialize !== false,
+        verifyEveryLoad: config.verifyEveryLoad !== false,
       }))
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState()
@@ -598,6 +617,7 @@ window.__ModuleLoader__.load({
                 namespace: flags.namespace,
                 allowDynamic: flags.allowDynamic,
                 materialize: flags.materialize,
+                verifyEveryLoad: flags.verifyEveryLoad,
                 cacheDir: adv.cacheDir,
                 refreshMs: Math.max(1, Number(adv.refreshSeconds) || 1) * 1000,
                 descriptionMaxChars: Math.max(1, Number(adv.descriptionMaxChars) || 1),
@@ -664,6 +684,7 @@ window.__ModuleLoader__.load({
           t('addServer'),
         ),
         h('div', { style: { marginTop: 10 } }, h('strong', { style: { fontSize: 12.5 } }, t('behaviour'))),
+        toggle('verifyEveryLoad', t('verifyEveryLoad'), t('verifyEveryLoadHint')),
         toggle('namespace', t('namespaceOn'), t('namespaceHint')),
         toggle('materialize', t('materializeOn'), t('materializeHint')),
         toggle('allowDynamic', t('allowDynamicOn'), t('allowDynamicHint')),
@@ -834,6 +855,7 @@ window.__ModuleLoader__.load({
       const [state, setState] = React.useState({ loading: true })
       const [busyName, setBusyName] = React.useState()
       const [results, setResults] = React.useState({})
+      const [probing, setProbing] = React.useState()
 
       const load = React.useCallback(async () => {
         setState((prev) => ({ ...prev, loading: true, error: undefined }))
@@ -877,6 +899,21 @@ window.__ModuleLoader__.load({
         },
         [load],
       )
+
+      const probe = React.useCallback(async (name) => {
+        setProbing(name)
+        try {
+          const response = await fetch(ACT_PATH, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'probe', name }),
+          })
+          const answer = await response.json().catch(() => ({}))
+          if (answer.status !== undefined) setState((prev) => ({ ...prev, data: answer.status }))
+        } finally {
+          setProbing(undefined)
+        }
+      }, [])
 
       React.useEffect(() => {
         void load()
@@ -948,8 +985,11 @@ window.__ModuleLoader__.load({
                   key: server.name,
                   server,
                   onTest: (name) => void act('verify', name),
+                  onProbe: (name) => void probe(name),
+                  probing,
                   busyName,
                   results,
+                  t,
                 }),
               ),
         state.config === undefined ? null : h(ConfigEditor, { config: state.config, onSaved: () => void load(), t }),

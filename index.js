@@ -174,12 +174,25 @@ export async function apply(ctx, config) {
           const name = typeof body?.name === 'string' ? body.name : undefined
           const uri = typeof body?.uri === 'string' ? body.uri : undefined
           const action =
-            body?.action === 'refresh' ? 'refresh' : uri !== undefined ? 'load-uri' : 'verify'
+            body?.action === 'refresh'
+              ? 'refresh'
+              : body?.action === 'probe'
+                ? 'probe'
+                : uri !== undefined
+                  ? 'load-uri'
+                  : 'verify'
           if (action === 'refresh') {
             pool.catalog = []
             pool.invalidate?.()
             await listSkills(pool, pool.settings, {}).catch(() => undefined)
             send(res, 200, { ok: true, status: buildStatus(pool) })
+            return
+          }
+          if (action === 'probe') {
+            const wanted = typeof body?.name === 'string' ? [body.name] : [...pool.servers.keys()]
+            const measurements = []
+            for (const serverName of wanted) measurements.push(await pool.probe(serverName))
+            send(res, 200, { ok: measurements.every((m) => m.ok !== false), measurements, status: buildStatus(pool) })
             return
           }
           if (action === 'load-uri') {
@@ -338,6 +351,7 @@ export const Config = Schema.object({
   cacheDir: Schema.string().description('Where those files are written; empty uses a default under DSH_HOME.'),
   refreshMs: Schema.natural().default(300_000).description('Re-read interval when a server sends no `ttlMs`.'),
   descriptionMaxChars: Schema.natural().default(1024).description('How much of each description reaches the catalog.'),
+  verifyEveryLoad: Schema.boolean().default(true).description('Hash and compare a skill on every load. Off verifies the first time a skill version is seen and then trusts it — cheaper, and weaker.'),
   audit: Schema.boolean().default(true).description('Keep a record of every call this plugin made and what each server answered.'),
   auditMaxEntries: Schema.natural().default(500).description('How many records to hold in memory; the oldest are dropped.'),
   auditFile: Schema.string().description('A JSONL file to mirror records into; empty keeps them in memory only.'),
@@ -412,6 +426,7 @@ function readConfig(config) {
       Number.isInteger(raw.descriptionMaxChars) && raw.descriptionMaxChars > 0
         ? Number(raw.descriptionMaxChars)
         : DEFAULT_DESCRIPTION_MAX,
+    verifyEveryLoad: raw.verifyEveryLoad !== false,
     audit: raw.audit !== false,
     auditMaxEntries:
       Number.isInteger(raw.auditMaxEntries) && raw.auditMaxEntries > 0
@@ -503,6 +518,16 @@ class ServerPool {
     }
     /** @type {Map<string, {entry: SkillEntry, at: number}>} */
     this.cached = new Map()
+    /**
+     * Which skill versions have already been verified, when the deployment
+     * asked to verify once rather than on every load.
+     *
+     * Keyed by `uri@digest`, so a manifest that moves to a new digest is not
+     * covered by an older check — the entry's own words decide whether the
+     * trust still applies.
+     * @type {Map<string, number>}
+     */
+    this.trusted = new Map()
     /** @type {(() => void) | undefined} */
     this.invalidate = undefined
     /** @type {NodeJS.Timeout | undefined} */
@@ -554,6 +579,66 @@ class ServerPool {
    * @param {Record<string, any>} event - what happened.
    * @returns {void}
    */
+  /**
+   * Time one round trip to a server.
+   *
+   * A catalog tells you what a server published, not whether it is healthy
+   * now — a server that answers `skills/list` in eleven seconds is a problem
+   * the catalog cannot show. Two measurements: reaching it, then asking it
+   * something.
+   *
+   * @param {string} name - the server to time.
+   * @returns {Promise<Record<string, any>>} what was measured, and whether it worked.
+   */
+  async probe(name) {
+    const server = this.servers.get(name)
+    if (server === undefined) return { name, ok: false, error: 'no such server' }
+    const started = Date.now()
+    let reach
+    try {
+      if (server.client === undefined) await server.connect()
+      reach = Date.now()
+    } catch (error) {
+      const failed = { name, ok: false, error: describe(error), ms: Date.now() - started, at: new Date().toISOString() }
+      server.latency = failed
+      this.note(name, { kind: 'error', ok: false, level: 'error', detail: `probe: ${failed.error}`, ms: failed.ms })
+      return failed
+    }
+    let listed = reach
+    let detail
+    let answered = true
+    try {
+      const result = await server.request('skills/list', {})
+      listed = Date.now()
+      const skills = Array.isArray(result?.skills) ? result.skills : []
+      detail = `${skills.length} skill(s)`
+    } catch (error) {
+      answered = false
+      detail = describe(error)
+    }
+    const measurement = {
+      name,
+      ok: answered,
+      connectMs: reach - started,
+      listMs: listed - reach,
+      ms: listed - started,
+      at: new Date().toISOString(),
+      detail,
+    }
+    server.latency = measurement
+    const history = server.latencyHistory ?? []
+    history.push(measurement.ms)
+    server.latencyHistory = history.slice(-20)
+    this.note(name, {
+      kind: 'connect',
+      ok: measurement.ok,
+      level: measurement.ok ? 'info' : 'warn',
+      ms: measurement.ms,
+      detail: `probe: connect ${measurement.connectMs}ms, list ${measurement.listMs}ms${measurement.ok ? '' : ` · ${detail}`}`,
+    })
+    return measurement
+  }
+
   note(server, event) {
     if (this.auditEnabled === false) return
     this.audit.record(server === undefined ? event : { ...event, server })
@@ -690,6 +775,32 @@ async function loadSkill(pool, candidate, options) {
         metadata: entry.frontmatter,
       }
     }
+    // A deployment may choose to verify a skill once rather than on every load.
+    // The trust is keyed by the entry's own digest, so it covers exactly the
+    // version that was checked and nothing else.
+    const trustKey = entry.resources === 'dynamic' ? undefined : `${entry.uri}@${entry.resources.reduce((h, r) => `${h}${r.digest}`, '')}`
+    if (pool.settings.verifyEveryLoad === false && trustKey !== undefined && pool.trusted.has(trustKey)) {
+      const { body } = parseFrontMatter(new TextDecoder().decode(bytes))
+      pool.note(locator.server, {
+        kind: 'verify',
+        ok: true,
+        bytes: body.length,
+        level: 'warn',
+        detail: `${candidate.name}: loaded without hashing (verified once, verifyEveryLoad is off)`,
+      })
+      note(pool, candidate.name, 'load')
+      return {
+        name: candidate.name,
+        description: candidate.description,
+        invocation: candidate.invocation,
+        source: candidate.source,
+        provider: PROVIDER,
+        ...(candidate.resourceBase === undefined ? {} : { resourceBase: candidate.resourceBase }),
+        content: body,
+        metadata: entry.frontmatter,
+      }
+    }
+
     let checked = verifyEntry(entry, bytes)
     if (!checked.ok) {
       // The catalog we hold is stale. The extension's own recovery path is to
@@ -731,6 +842,7 @@ async function loadSkill(pool, candidate, options) {
         warn(pool.ctx, `${candidate.name}: its files were not written (${describe(error)})`)
       }
     }
+    if (trustKey !== undefined) pool.trusted.set(trustKey, Date.now())
     pool.note(locator.server, {
       kind: 'verify',
       ok: true,
@@ -950,6 +1062,8 @@ function buildStatus(pool) {
       skillsExtension: server.servesSkills,
       directoryRead: server.readsDirectories,
       ...(pool.errors.has(name) ? { error: pool.errors.get(name) } : {}),
+      ...(server.latency === undefined ? {} : { latency: server.latency }),
+      ...(server.latencyHistory === undefined ? {} : { latencyHistory: server.latencyHistory }),
       skills,
     }
   })

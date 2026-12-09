@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+Two things other implementations do that this one did not, both from watching how they behave rather than from reading their feature lists.
+
+- **A connectivity probe.** A catalog says what a server published; it cannot say whether that server is healthy now. `{"action":"probe"}` times reaching each server and a `skills/list` round trip, keeps the last twenty samples, and the panel shows the result on the server's card. A server answering in eleven seconds is a problem the catalog cannot show.
+- **Verify-once, if you ask for it.** `verifyEveryLoad: false` checks a skill when its version first appears and trusts it afterwards — fast-agent's install-time model. Trust is keyed by `uri@digest`, so a manifest that moves is checked again; it is not keyed by time or by count. The default stays verify-every-load, because the trade it makes is a real one and belongs in the README's warning block rather than in a default.
+
 ## 1.2.0
 
 - **An audit log.** Every JSON-RPC call is recorded with its duration and what came back: the revision `server/discover` negotiated, how many skills and files `skills/list` returned, which URI `resources/read` fetched, whether verification passed, how many files were written. The status route shows the present; this shows how it got there.

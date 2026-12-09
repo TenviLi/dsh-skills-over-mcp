@@ -75,6 +75,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
+| `verifyEveryLoad` | `true` | Hash and compare on every load. Off verifies a version once and trusts it afterwards |
 | `namespace` | `true` | Prefix skill names with their server, so two servers cannot shadow each other |
 | `materialize` | `true` | Write a loaded skill's files under the cache, so its body can reference them |
 | `allowDynamic` | `false` | Load skills whose content is generated and therefore unverifiable |
@@ -114,6 +115,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 
 - **Every load is checked**: SHA-256 over the bytes, the byte count, and the `SKILL.md` front matter compared **field by field** with the entry. That is the host's obligation under the specification, not the server's.
 - On a mismatch it recovers the way the specification defines: `skills/get` refreshes **that one** skill, then it reads again — never a re-enumeration of the catalog.
+- **Verify-once is available** (`verifyEveryLoad: false`): it skips the hash on every load, at the cost of not noticing content that changes later. Trust is keyed by `uri@digest`, so a manifest that moves to a new digest is checked again — it is not keyed by time or by count.
 - A generated skill (`"resources": "dynamic"`) publishes no digest and is **declined by default**; `allowDynamic` admits it.
 - A skill with `disable-model-invocation` stays out of the model's catalog and remains available to the user.
 - `allowed-tools` is **ignored** — the specification requires a host to ignore it for a skill that arrived over MCP; a remote server filling it in is asking for elevated access on this machine.
@@ -135,6 +137,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 - **An audit log** of every JSON-RPC call: which revision `server/discover` negotiated, how many skills and files `skills/list` returned, which URI `resources/read` fetched and how large it was, whether verification passed or was refused, how many files were written — each with its duration.
 - A ring buffer (500 by default), optionally mirrored to JSONL, one object per line, which `jq` and any log shipper already read.
 - **A key is recorded by name, never by value**: a gateway key in a request header never reaches the log, and payloads are off by default — when on, fields such as `authorization`, `token`, `api-key` and `cookie` are replaced first.
+- **A connectivity probe**: one click times reaching each server and a `skills/list` round trip, kept on its card, with the last twenty samples. A catalog says what a server published; a probe says whether it is healthy **now**.
 - **Loads, last load and refusals** per skill.
 - The panel shows each server's negotiated revision, whether it advertises the extension and `directoryRead`, and per skill its file table (with digest prefixes) and front matter.
 - Three read-only routes expose the same data to scripts: `status`, `config`, `act`.
@@ -160,6 +163,7 @@ GET    /api/dsh-skills-over-mcp/config
 POST   /api/dsh-skills-over-mcp/act    {"action":"refresh"}
                                        {"action":"verify","name":"…"}
                                        {"uri":"skill://…/SKILL.md"}
+                                       {"action":"probe"} | {"action":"probe","name":"…"}
 GET    /api/dsh-skills-over-mcp/log    ?limit=&kind=&server=&level=&since=
 DELETE /api/dsh-skills-over-mcp/log    forget the records held in memory
 ```
@@ -172,6 +176,7 @@ DELETE /api/dsh-skills-over-mcp/log    forget the records held in memory
 - **Front matter is parsed as a subset**- **Front matter is parsed as a subset**: top-level scalars and one level of nesting. Anchors, aliases and block scalars are not interpreted, and a value the parser cannot read makes that skill **fail verification** rather than load unchecked.
 - **No approval prompt.** The harness has no per-skill approval surface for a provider to bind a digest to, so verification runs on every load instead of once at approval time.
 - **A generated skill cannot be verified** unless `allowDynamic` allows it.
+- **`verifyEveryLoad: false` is a real trade**: it replaces "prove the bytes every load" with "this version was proven once". A verified version swapped out and its manifest updated to match will **not** be caught. The default verifies every load, for the reason in the warning above.
 - **The log records server addresses** (never header values). Read it before pasting it somewhere.
 - **`directoryRead` is detected, not exercised** — the materialized copy already lets the model list a directory with ordinary file tools.
 

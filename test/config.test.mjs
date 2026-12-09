@@ -62,3 +62,13 @@ describe('header templating', () => {
     assert.equal(config.servers[0].headers.Authorization, 'Bearer ${NOT_SET_ANYWHERE}')
   })
 })
+
+describe('the verification policy', () => {
+  it('defaults to verifying every load, which is what the specification asks', () => {
+    assert.equal(plugin.Config({}).verifyEveryLoad, true)
+  })
+
+  it('lets a deployment turn it off explicitly', () => {
+    assert.equal(plugin.Config({ verifyEveryLoad: false }).verifyEveryLoad, false)
+  })
+})
