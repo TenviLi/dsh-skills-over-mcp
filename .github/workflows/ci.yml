@@ -33,6 +33,9 @@ jobs:
           node --check audit.js
           node --check client.js
 
+      - name: Typecheck
+        run: npm run typecheck
+
       - name: Tests
         run: npm test
 

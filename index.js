@@ -81,13 +81,14 @@ const NO_MODEL_INVOCATION = 'disable-model-invocation'
 
 /**
  * Register the provider.
- * @param {import('@deepseek-ai/cordis').Context} ctx - the plugin's context.
- * @param {unknown} config - the row's `config`.
- * @returns {void}
+ * @param {any} ctx - the plugin's context; only a few of its services are used.
+ * @param {Record<string, any> | undefined} config - the row's `config`.
+ * @returns {Promise<void>} resolves once the provider and the routes are in place.
  */
 export async function apply(ctx, config) {
   const base = readConfig(config)
-  const cacheDir = typeof config?.cacheDir === 'string' && config.cacheDir !== '' ? config.cacheDir : base.cacheDir
+  const cacheDir =
+    typeof config?.cacheDir === 'string' && config.cacheDir !== '' ? config.cacheDir : base.cacheDir
   // What the panel saved wins over the patch: it is the newer instruction, and
   // the patch keeps working as the default a fresh install starts from.
   const saved = await loadOverride(cacheDir)
@@ -320,13 +321,12 @@ export async function apply(ctx, config) {
               const bytes = await server.readResource(uri).catch(() => undefined)
               if (bytes === undefined) continue
               const checked = verifyEntry(entry, bytes)
+              const outcome = checked.ok ? { contentBytes: checked.body.length } : { error: /** @type {any} */ (checked).why }
               loaded = {
                 ok: checked.ok,
                 server: serverName,
                 name: kebab(typeof entry.frontmatter.name === 'string' ? entry.frontmatter.name : who),
-                ...(checked.ok
-                  ? { contentBytes: checked.body.length }
-                  : { error: checked.why }),
+                ...outcome,
               }
               break
             }
@@ -502,9 +502,51 @@ export const Config = Schema.object({
 })
 
 /**
+ * One server row, after defaults are applied.
+ * @typedef {object} ServerSettings
+ * @property {string} name - the prefix its skills carry.
+ * @property {string} [url] - a Streamable HTTP endpoint.
+ * @property {string} [command] - a program that speaks MCP over stdio.
+ * @property {string[]} [args] - arguments for that program.
+ * @property {Record<string, string>} [env] - its environment.
+ * @property {Record<string, string>} headers - headers every request carries.
+ * @property {boolean} enabled - whether it is read.
+ * @property {Array<{source: string, test: (name: string) => boolean}>} include - compiled name patterns to keep.
+ * @property {Array<{source: string, test: (name: string) => boolean}>} exclude - compiled name patterns to drop.
+ * @property {number} maxSkills - how many of its skills the catalog may carry.
+ * @property {number} rank - precedence against other sources.
+ * @property {number} maxFileBytes - a local ceiling, or 0 for the extension's own.
+ * @property {number} timeoutMs - how long one request may take.
+ * @property {number} retries - how many times a failed call is tried again.
+ * @property {number} retryDelayMs - the first retry wait.
+ */
+
+/**
+ * Everything this plugin runs on, after defaults are applied.
+ *
+ * Declared once and referenced: the shape grew from three fields to sixteen,
+ * and a second copy of it would drift exactly the way this one did.
+ *
+ * @typedef {object} ResolvedSettings
+ * @property {ServerSettings[]} servers - the servers to read.
+ * @property {boolean} namespace - prefix skill names with their server.
+ * @property {boolean} materialize - write a loaded skill's files.
+ * @property {boolean} allowDynamic - admit skills that cannot be verified.
+ * @property {boolean} verifyEveryLoad - hash and compare on every load.
+ * @property {string} cacheDir - where those files and the status go.
+ * @property {number} refreshMs - re-read interval absent a `ttlMs`.
+ * @property {number} catalogCacheMs - the longest a catalog is reused.
+ * @property {number} descriptionMaxChars - the per-skill description budget.
+ * @property {boolean} audit - keep a record of every call.
+ * @property {number} auditMaxEntries - how many records the ring holds.
+ * @property {string} auditFile - a JSONL mirror, or empty.
+ * @property {boolean} auditBodies - record reply payloads too.
+ */
+
+/**
  * Read and check the row's configuration.
  * @param {unknown} config - what the patch supplied.
- * @returns {{servers: Array<{name: string, url: string, headers: Record<string, string>, timeoutMs: number}>, namespace: boolean, refreshMs: number}} the resolved settings.
+ * @returns {ResolvedSettings} the resolved settings.
  */
 function readConfig(config) {
   const raw = /** @type {any} */ (config ?? {})
@@ -633,8 +675,8 @@ function readHeaders(raw) {
 /** Connections to the configured servers, kept between lookups. */
 class ServerPool {
   /**
-   * @param {import('@deepseek-ai/cordis').Context} ctx - the plugin's context.
-   * @param {{servers: Array<{name: string, url: string, headers: Record<string, string>, timeoutMs: number}>, refreshMs: number}} settings - the resolved settings.
+   * @param {any} ctx - the plugin's context; only a few of its services are used.
+   * @param {ResolvedSettings} settings - the resolved settings.
    */
   constructor(ctx, settings) {
     this.ctx = ctx
@@ -665,6 +707,10 @@ class ServerPool {
     }
     /** @type {Map<string, {entry: SkillEntry, at: number}>} */
     this.cached = new Map()
+    /** @type {Map<string, {loads: number, lastLoadAt: string, refusals: number}>} */
+    this.uses = new Map()
+    /** @type {Map<string, string>} */
+    this.errors = new Map()
     /**
      * Which skill versions have already been verified, when the deployment
      * asked to verify once rather than on every load.
@@ -709,6 +755,12 @@ class ServerPool {
      * @type {any}
      */
     this.raw = {}
+    /** The provider handed to the registry, kept so an action can call into it. */
+    /** @type {any} */
+    this.provider = undefined
+    /** Set by the registry: the callback that says this provider's answers changed. */
+    /** @type {(() => void) | undefined} */
+    this.invalidate = undefined
     /** @type {any[]} */
     this.catalog = []
     /** @type {Map<string, string>} */
@@ -854,9 +906,9 @@ class ServerPool {
 /**
  * Every skill the configured servers publish.
  * @param {ServerPool} pool - the connections.
- * @param {{namespace: boolean}} settings - the resolved settings.
- * @param {{cwd?: string, signal?: AbortSignal}} options - the lookup's options.
- * @returns {Promise<{candidates: any[], complete: boolean}>} the candidates and whether every server answered.
+ * @param {ResolvedSettings} settings - the resolved settings.
+ * @param {{cwd?: string, signal?: AbortSignal, force?: boolean}} options - the lookup's options; `force` skips a reusable catalog.
+ * @returns {Promise<{candidates: any[], complete: boolean, cached?: boolean}>} the candidates, whether every server answered, and whether this was reused.
  */
 async function listSkills(pool, settings, options) {
   // Reuse the catalog the server already stood behind.
@@ -1006,7 +1058,7 @@ async function loadSkill(pool, candidate, options) {
     // A deployment may choose to verify a skill once rather than on every load.
     // The trust is keyed by the entry's own digest, so it covers exactly the
     // version that was checked and nothing else.
-    const trustKey = entry.resources === 'dynamic' ? undefined : `${entry.uri}@${entry.resources.reduce((h, r) => `${h}${r.digest}`, '')}`
+    const trustKey = /** @type {any} */ (entry).resources === 'dynamic' ? undefined : `${entry.uri}@${entry.resources.reduce((h, r) => `${h}${r.digest}`, '')}`
     if (pool.settings.verifyEveryLoad === false && trustKey !== undefined && pool.trusted.has(trustKey)) {
       const { body } = parseFrontMatter(new TextDecoder().decode(bytes))
       pool.note(locator.server, {
@@ -1034,7 +1086,7 @@ async function loadSkill(pool, candidate, options) {
       // The catalog we hold is stale. The extension's own recovery path is to
       // refresh this one skill with `skills/get` — never to re-enumerate — and
       // to read again under the entry that answers with.
-      const refused = checked.why
+      const refused = /** @type {any} */ (checked).why
       const fresh = await server.getSkill(entry.uri, options.signal)
       if (fresh === undefined) {
         warn(pool.ctx, `${candidate.name}: ${refused}`)
@@ -1050,9 +1102,9 @@ async function loadSkill(pool, candidate, options) {
           kind: 'verify',
           ok: false,
           level: 'error',
-          detail: `${candidate.name}: ${checked.why} (after skills/get)`,
+          detail: `${candidate.name}: ${/** @type {any} */ (checked).why} (after skills/get)`,
         })
-        warn(pool.ctx, `${candidate.name}: still ${checked.why} after skills/get`)
+        warn(pool.ctx, `${candidate.name}: still ${/** @type {any} */ (checked).why} after skills/get`)
         return undefined
       }
       pool.cached.set(candidate.name, { entry, at: Date.now() })
@@ -1556,6 +1608,13 @@ export function signatureOf(entry) {
   return entry.resources.map((r) => String(r.digest ?? '')).join('|')
 }
 
+/**
+ * @param {string} serverName - the server's name, used as the prefix.
+ * @param {SkillsServer} server - its connection, for the row's own limits.
+ * @param {SkillEntry} entry - the catalog entry.
+ * @param {ResolvedSettings} settings - the resolved settings.
+ * @returns {any} the candidate, or undefined when the row's limits exclude it.
+ */
 function candidateOf(serverName, server, entry, settings) {
   // A local ceiling below the extension's 16 MiB, for a deployment that would
   // rather not hand the cache a very large file.
@@ -1584,7 +1643,6 @@ function candidateOf(serverName, server, entry, settings) {
   return {
     name,
     description,
-    tokens: estimateTokens(description),
     tokens: estimateTokens(description),
     invocation: { modelInvocable: !noModel, userInvocable: true },
     source: 'custom',

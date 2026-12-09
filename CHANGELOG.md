@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.0
+
+- **`tsc --checkJs` over the three host files, at zero errors**, plus `docs/TOOLING.md` recording what the mature plugins in this ecosystem actually use and why the browser half is not bundled yet.
+- It paid for itself immediately, with two real defects:
+  - **`timeoutMs` never took effect.** The per-server ceiling was passed to the `Client` constructor, but the SDK's timeout is a per-request option — so the setting was accepted and ignored.
+  - **A duplicate `tokens` key** in the candidate literal, the second silently overriding the first.
+  - It also showed that `readConfig`'s JSDoc still claimed three settings where there are sixteen; both shapes are now one declared `ResolvedSettings`.
+- `npm run check` runs typecheck and tests; CI runs typecheck before them.
+- The browser half stays out of `checkJs` for now, and the doc says why: its noise is React's `createElement` overloads, which the JSX migration removes — pretending it passes would be worse than saying so.
+
 ## 1.7.0
 
 - **The settings section is three pages, split by intent.** Everything used to be one scroll: totals, server cards, the server form, behaviour toggles, advanced settings, the cache inventory and the audit log. The tabs are **Skills** (what is in the catalog, is it healthy, what does it cost — plus loading one by URI), **Configure** (servers, behaviour, advanced; one save), and **Diagnostics** (the audit log and the cache inventory). A server appears on both Skills and Configure on purpose: "what state is it in" and "I want to change it" are different jobs.

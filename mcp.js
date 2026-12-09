@@ -283,6 +283,18 @@ export class SkillsServer {
     this.capabilities = {}
     /** @type {string | undefined} */
     this.protocolVersion = undefined
+    /** The row's own settings, put here by the pool rather than given to the connection. */
+    /** @type {Record<string, any> | undefined} */
+    this.conf = undefined
+    /** The plugin's context, for reporting a skipped skill through it. */
+    /** @type {any} */
+    this.ctx = undefined
+    /** The last measurement this server answered, set by a probe. */
+    /** @type {Record<string, any> | undefined} */
+    this.latency = undefined
+    /** The most recent probe durations, for a reader that wants the trend. */
+    /** @type {number[] | undefined} */
+    this.latencyHistory = undefined
   }
 
   /** Whether this server declares the Skills extension. */
@@ -304,7 +316,7 @@ export class SkillsServer {
    * down when the catalog was first asked for must be reachable again without
    * restarting the harness.
    *
-   * @param {AbortSignal | undefined} signal - cancels the work.
+   * @param {AbortSignal} [signal] - cancels the work.
    * @returns {Promise<void>} resolves once connected.
    */
   async connect(signal) {
@@ -318,7 +330,6 @@ export class SkillsServer {
           // The SDK picks the newest revision both sides speak, which is how a
           // server on 2026-07-28 and one that predates it are both served.
           versionNegotiation: { mode: 'auto' },
-          timeout: { request: this.timeoutMs },
         },
       )
       const transport =
@@ -360,7 +371,7 @@ export class SkillsServer {
    * One request, of this extension or of a method the SDK knows.
    * @param {string} method - the JSON-RPC method.
    * @param {Record<string, any>} params - its parameters.
-   * @param {AbortSignal | undefined} signal - cancels the work.
+   * @param {AbortSignal} [signal] - cancels the work.
    * @returns {Promise<any>} the result.
    */
   async request(method, params, signal) {
@@ -403,12 +414,15 @@ export class SkillsServer {
   async #once(method, params, signal, started, attempt) {
     try {
       const result = await this.client.request(
-        { method, params },
+        { method, params: /** @type {any} */ (params) },
         // An accept-anything result schema: this plugin reads extension methods
         // the SDK has no schema for, and validating them against a guess would
         // reject a conforming server.
         ResultSchema,
-        signal === undefined ? undefined : { signal },
+        // The timeout belongs to the request, not to the client: a per-server
+        // ceiling set on the constructor was accepted and ignored, so the
+        // setting had no effect.
+        { timeout: this.timeoutMs, ...(signal === undefined ? {} : { signal }) },
       )
       this.audit?.({
         kind: auditKindOf(method),
@@ -427,7 +441,7 @@ export class SkillsServer {
 
   /**
    * Every skill this server serves, following `nextCursor` to the end.
-   * @param {AbortSignal | undefined} signal - cancels the work.
+   * @param {AbortSignal} [signal] - cancels the work.
    * @returns {Promise<{entries: SkillEntry[], ttlMs: number | undefined}>} every entry, and the shortest freshness hint the listing carried.
    */
   async listSkills(signal) {
@@ -455,7 +469,7 @@ export class SkillsServer {
   /**
    * One skill's entry, read fresh, without re-enumerating the catalog.
    * @param {string} uri - the URI of its `SKILL.md`.
-   * @param {AbortSignal | undefined} signal - cancels the work.
+   * @param {AbortSignal} [signal] - cancels the work.
    * @returns {Promise<SkillEntry | undefined>} the entry, when this server serves it.
    */
   async getSkill(uri, signal) {
@@ -471,7 +485,7 @@ export class SkillsServer {
   /**
    * The bytes of one resource.
    * @param {string} uri - the resource URI.
-   * @param {AbortSignal | undefined} signal - cancels the work.
+   * @param {AbortSignal} [signal] - cancels the work.
    * @returns {Promise<Uint8Array | undefined>} the bytes, or undefined when the server has no such resource.
    */
   async readResource(uri, signal) {
