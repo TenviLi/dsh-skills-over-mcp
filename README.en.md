@@ -4,7 +4,12 @@
 
 [简体中文](README.md) · [**English**](README.en.md)
 
-[![npm][badge-npm]][npm] [![downloads][badge-dl]][npm] [![ci][badge-ci]][ci] [![license][badge-lic]][license] [![node][badge-node]][npm]
+[![npm](https://img.shields.io/npm/v/dsh-skills-over-mcp?color=2f81f7)](https://www.npmjs.com/package/dsh-skills-over-mcp)
+[![downloads](https://img.shields.io/npm/dm/dsh-skills-over-mcp)](https://www.npmjs.com/package/dsh-skills-over-mcp)
+[![ci](https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml)
+[![license](https://img.shields.io/npm/l/dsh-skills-over-mcp)](https://github.com/TenviLi/dsh-skills-over-mcp/blob/main/LICENSE)
+[![stars](https://img.shields.io/github/stars/TenviLi/dsh-skills-over-mcp)](https://github.com/TenviLi/dsh-skills-over-mcp/stargazers)
+[![node](https://img.shields.io/badge/node-%E2%89%A522-1f883d)](https://www.npmjs.com/package/dsh-skills-over-mcp)
 
 Serve an MCP server's [Skills-extension (SEP-2640)](https://modelcontextprotocol.io/extensions/skills/overview) skills<br>
 in [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)'s own skill catalog.
@@ -28,19 +33,19 @@ The extension exists so a host does not have to choose: `skills/list` gives a ma
 
 ## Install
 
-In the harness, **Plugins → Add plugin**, and give the package name:
+One package ships everything (the skill provider, the Web GUI settings section, and three read-only routes):
 
-```
-dsh-skills-over-mcp
-```
-
-Or pick a local directory, when you have the source. That form needs its dependencies installed once, because the directory is linked rather than copied:
-
-```bash
-npm install
+```sh
+dsh plugin --profile web add dsh-skills-over-mcp         # from npm
+# or straight from git:
+dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 ```
 
-Restart the harness. Settings gains an **MCP skills** section with a sidebar entry.
+Restart `dsh web`. The settings panel gains an "MCP skills" section, and the sidebar gains its entry.
+
+> **Desktop app**: the `desktop` profile is managed exclusively by the Electron application, and the CLI refuses it (`profile "desktop" is managed exclusively by the Electron application`). Use **Plugins → Add plugin** and give `dsh-skills-over-mcp`.
+>
+> **Local directory, while developing**: the directory is linked rather than copied, so run `npm install` first, then pick the directory in the interface.
 
 ## Configure
 
@@ -168,12 +173,3 @@ Layout:
 ## License
 
 [MIT](LICENSE)
-
-[badge-npm]: https://img.shields.io/npm/v/dsh-skills-over-mcp?color=2f81f7
-[badge-dl]: https://img.shields.io/npm/dm/dsh-skills-over-mcp
-[badge-ci]: https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml/badge.svg
-[badge-lic]: https://img.shields.io/npm/l/dsh-skills-over-mcp
-[badge-node]: https://img.shields.io/badge/node-%E2%89%A522-1f883d
-[npm]: https://www.npmjs.com/package/dsh-skills-over-mcp
-[ci]: https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml
-[license]: https://github.com/TenviLi/dsh-skills-over-mcp/blob/main/LICENSE

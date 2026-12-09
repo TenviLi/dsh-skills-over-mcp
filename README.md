@@ -4,7 +4,12 @@
 
 [**简体中文**](README.md) · [English](README.en.md)
 
-[![npm][badge-npm]][npm] [![downloads][badge-dl]][npm] [![ci][badge-ci]][ci] [![license][badge-lic]][license] [![node][badge-node]][npm]
+[![npm](https://img.shields.io/npm/v/dsh-skills-over-mcp?color=2f81f7)](https://www.npmjs.com/package/dsh-skills-over-mcp)
+[![downloads](https://img.shields.io/npm/dm/dsh-skills-over-mcp)](https://www.npmjs.com/package/dsh-skills-over-mcp)
+[![ci](https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml)
+[![license](https://img.shields.io/npm/l/dsh-skills-over-mcp)](https://github.com/TenviLi/dsh-skills-over-mcp/blob/main/LICENSE)
+[![stars](https://img.shields.io/github/stars/TenviLi/dsh-skills-over-mcp)](https://github.com/TenviLi/dsh-skills-over-mcp/stargazers)
+[![node](https://img.shields.io/badge/node-%E2%89%A522-1f883d)](https://www.npmjs.com/package/dsh-skills-over-mcp)
 
 把 MCP 服务器通过 [Skills 扩展（SEP-2640）](https://modelcontextprotocol.io/extensions/skills/overview) 发布的技能，<br>
 接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 自己的技能目录。
@@ -28,19 +33,19 @@ Skills 扩展就是为了让 host 不必二选一：`skills/list` 给带摘要�
 
 ## 安装
 
-harness 里 **插件 → 添加插件**，填入包名：
+一个包搞定全部（技能提供者 + Web GUI 设置页 + 三条只读路由）：
 
-```
-dsh-skills-over-mcp
-```
-
-或者选本地目录（源码在手上时）。本地目录方式要先装一次依赖，因为它是一个 link 而不是拷贝：
-
-```bash
-npm install
+```sh
+dsh plugin --profile web add dsh-skills-over-mcp         # 从 npm 安装
+# 或直接从 git 安装：
+dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 ```
 
-安装后重启 harness。设置里会出现 **MCP 技能** 一节，侧边栏也有入口。
+重启 `dsh web` 生效。设置面板里会出现「MCP 技能」分区，左侧栏也有入口。
+
+> **桌面应用**：`desktop` 这个 profile 由 Electron 独占管理，CLI 会拒绝（`profile "desktop" is managed exclusively by the Electron application`）。桌面版走 **插件 → 添加插件**，填 `dsh-skills-over-mcp`。
+>
+> **本地目录开发**：目录是 link 而不是拷贝，先 `npm install` 装依赖，再在界面里选目录。
 
 ## 配置
 
@@ -168,12 +173,3 @@ node test/selftest.mjs     # 自检：校验、front matter、命名、配置解
 ## 许可
 
 [MIT](LICENSE)
-
-[badge-npm]: https://img.shields.io/npm/v/dsh-skills-over-mcp?color=2f81f7
-[badge-dl]: https://img.shields.io/npm/dm/dsh-skills-over-mcp
-[badge-ci]: https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml/badge.svg
-[badge-lic]: https://img.shields.io/npm/l/dsh-skills-over-mcp
-[badge-node]: https://img.shields.io/badge/node-%E2%89%A522-1f883d
-[npm]: https://www.npmjs.com/package/dsh-skills-over-mcp
-[ci]: https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml
-[license]: https://github.com/TenviLi/dsh-skills-over-mcp/blob/main/LICENSE
