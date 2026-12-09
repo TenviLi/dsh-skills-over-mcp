@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="icon.svg" width="88" height="88" alt="MCP skills">
+
 # dsh-skills-over-mcp
 
 [简体中文](README.md) · [**English**](README.en.md)
