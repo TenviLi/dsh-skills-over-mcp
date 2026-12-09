@@ -259,9 +259,11 @@ export class SkillsServer {
    * @param {Record<string, string>} [options.env] - the variables it runs with.
    * @param {Record<string, string>} [options.headers] - headers every request carries, such as a gateway key.
    * @param {number} [options.timeoutMs] - how long one request may take.
+   * @param {number} [options.retries] - how many times a failed call is tried again.
+   * @param {number} [options.retryDelayMs] - how long to wait before the first retry; each further one doubles.
    * @param {(event: Record<string, any>) => void} [options.audit] - told about every call, so what a server answered is recorded rather than guessed.
    */
-  constructor({ name, url, command, args = [], env = {}, headers = {}, timeoutMs = 30_000, audit }) {
+  constructor({ name, url, command, args = [], env = {}, headers = {}, timeoutMs = 30_000, retries = 1, retryDelayMs = 400, audit }) {
     this.name = name
     this.url = url
     this.command = command
@@ -269,6 +271,8 @@ export class SkillsServer {
     this.env = env
     this.headers = headers
     this.timeoutMs = timeoutMs
+    this.retries = Number.isInteger(retries) && retries >= 0 ? retries : 1
+    this.retryDelayMs = Number.isInteger(retryDelayMs) && retryDelayMs >= 0 ? retryDelayMs : 400
     /** @type {((event: Record<string, any>) => void) | undefined} */
     this.audit = typeof audit === 'function' ? audit : undefined
     /** @type {Client | undefined} */
@@ -362,6 +366,36 @@ export class SkillsServer {
   async request(method, params, signal) {
     await this.connect(signal)
     const started = Date.now()
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.#once(method, params, signal, started, attempt)
+      } catch (error) {
+        if (attempt >= this.retries || signal?.aborted === true) throw error
+        // A call that failed may fail for a reason that outlives the attempt —
+        // a server restarting, a gateway blip. Waiting longer each time costs a
+        // slow failure and saves a spurious one.
+        await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs * 2 ** attempt))
+        this.audit?.({
+          kind: 'error',
+          method,
+          ok: false,
+          level: 'warn',
+          detail: `attempt ${attempt + 1} failed (${messageOf(error)}), retrying`,
+        })
+      }
+    }
+  }
+
+  /**
+   * One attempt at a request, recorded on its own.
+   * @param {string} method - the JSON-RPC method.
+   * @param {unknown} params - its parameters.
+   * @param {AbortSignal | undefined} signal - cancels the work.
+   * @param {number} started - when the whole call began.
+   * @param {number} attempt - which attempt this is, counting from zero.
+   * @returns {Promise<any>} the result.
+   */
+  async #once(method, params, signal, started, attempt) {
     try {
       const result = await this.client.request(
         { method, params },
@@ -376,20 +410,12 @@ export class SkillsServer {
         method,
         ok: true,
         ms: Date.now() - started,
-        detail: describeResult(method, result, params),
+        detail: describeResult(method, result, params) + (attempt > 0 ? ` (attempt ${attempt + 1})` : ''),
         payload: result,
       })
       return result
     } catch (error) {
       const detail = messageOf(error)
-      this.audit?.({
-        kind: 'error',
-        method,
-        ok: false,
-        level: 'error',
-        ms: Date.now() - started,
-        detail,
-      })
       throw new McpError(codeOf(error), detail)
     }
   }

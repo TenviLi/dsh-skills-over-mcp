@@ -101,6 +101,8 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 | `rank` | `600` | Name precedence: of two sources offering one name, the lower rank wins |
 | `maxFileBytes` | `0` | Skip a skill with a file larger than this; `0` uses the specification's 16 MiB |
 | `timeoutMs` | `30000` | One request's timeout |
+| `retries` | `1` | How many times a failed call is tried again; each wait doubles |
+| `retryDelayMs` | `400` | The first retry wait |
 
 ## What it does
 
@@ -137,6 +139,8 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 - **An audit log** of every JSON-RPC call: which revision `server/discover` negotiated, how many skills and files `skills/list` returned, which URI `resources/read` fetched and how large it was, whether verification passed or was refused, how many files were written — each with its duration.
 - A ring buffer (500 by default), optionally mirrored to JSONL, one object per line, which `jq` and any log shipper already read.
 - **A key is recorded by name, never by value**: a gateway key in a request header never reaches the log, and payloads are off by default — when on, fields such as `authorization`, `token`, `api-key` and `cookie` are replaced first.
+- **Pull**: fetch every skill of a server (or of all of them) into the cache, checked, so a first real use does not wait on the network.
+- **The cache, listed**: what has been materialized, with its file count, size and write time, removable one at a time or wholesale — removing one leaves the catalog alone, and the next load fetches it again.
 - **A connectivity probe**: one click times reaching each server and a `skills/list` round trip, kept on its card, with the last twenty samples. A catalog says what a server published; a probe says whether it is healthy **now**.
 - **Loads, last load and refusals** per skill.
 - The panel shows each server's negotiated revision, whether it advertises the extension and `directoryRead`, and per skill its file table (with digest prefixes) and front matter.
@@ -153,7 +157,15 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 
 Settings → **MCP skills**. The cards at the top are the totals; the server row carries its negotiated revision, whether it advertised the Skills extension, and `directoryRead`; the table gives each skill its file count, size, digest prefix and load count, and expanding a row shows its full front matter.
 
-Three things can be triggered from there: re-reading the catalogs, loading and verifying one skill, and **loading one by URI** — a listing may be partial or absent.
+Three buttons, three different jobs — deliberately not one:
+
+| Button | What it does | Talks to servers |
+| --- | --- | --- |
+| **Refresh** | Re-reads the numbers on this page | No |
+| **Re-read catalogs** | Asks each server to enumerate again (one `skills/list` each) | Yes |
+| **Prefetch** | Downloads the listed skills' files into the cache; the catalog is unchanged | Yes |
+
+A skill row can also be **loaded and verified** on its own, or **loaded by URI** when a listing was partial or absent.
 
 The same data is readable over routes, for a script or a support thread:
 
@@ -164,8 +176,11 @@ POST   /api/dsh-skills-over-mcp/act    {"action":"refresh"}
                                        {"action":"verify","name":"…"}
                                        {"uri":"skill://…/SKILL.md"}
                                        {"action":"probe"} | {"action":"probe","name":"…"}
+                                       {"action":"pull"} | {"action":"pull","name":"…"}
 GET    /api/dsh-skills-over-mcp/log    ?limit=&kind=&server=&level=&since=
 DELETE /api/dsh-skills-over-mcp/log    forget the records held in memory
+GET    /api/dsh-skills-over-mcp/cache  what is materialized, and how large
+DELETE /api/dsh-skills-over-mcp/cache  ?server=&skill= one, a server, or all
 ```
 
 ## Limits

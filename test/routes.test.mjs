@@ -11,7 +11,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
@@ -89,6 +89,7 @@ const STATUS = '/api/dsh-skills-over-mcp/status'
 const CONFIG = '/api/dsh-skills-over-mcp/config'
 const ACT = '/api/dsh-skills-over-mcp/act'
 const LOG = '/api/dsh-skills-over-mcp/log'
+const CACHE = '/api/dsh-skills-over-mcp/cache'
 
 describe('the status route', () => {
   let cacheDir
@@ -267,5 +268,73 @@ describe('the log route', () => {
     const res = await call(LOG, { method: 'POST' })
     assert.equal(res.status, 405)
     assert.equal(res.headers.allow, 'GET, HEAD, DELETE')
+  })
+})
+
+describe('the cache route', () => {
+  let cacheDir
+  before(async () => { cacheDir = await mkdtemp(join(tmpdir(), 'dsh-routes-')) })
+  after(async () => { await rm(cacheDir, { recursive: true, force: true }) })
+
+  it('lists what the cache holds, with a total', async () => {
+    await activate({ servers: [], cacheDir })
+    const res = await call(CACHE)
+    assert.equal(res.status, 200)
+    assert.equal(res.json.root, cacheDir)
+    assert.deepEqual(res.json.entries, [])
+    assert.equal(res.json.totals.bytes, 0)
+  })
+
+  it('reports an entry it finds on disk, with its size', async () => {
+    await activate({ servers: [], cacheDir })
+    await mkdir(join(cacheDir, 'demo', 'demo-skill', 'references'), { recursive: true })
+    await writeFile(join(cacheDir, 'demo', 'demo-skill', 'SKILL.md'), 'body')
+    await writeFile(join(cacheDir, 'demo', 'demo-skill', 'references', 'a.md'), 'x')
+    const res = await call(CACHE)
+    assert.equal(res.json.entries.length, 1)
+    assert.equal(res.json.entries[0].server, 'demo')
+    assert.equal(res.json.entries[0].skill, 'demo-skill')
+    assert.equal(res.json.entries[0].files, 2)
+    assert.equal(res.json.entries[0].bytes, 5)
+    assert.equal(typeof res.json.entries[0].updatedAt, 'string')
+  })
+
+  it('removes one skill and says how much it freed', async () => {
+    await activate({ servers: [], cacheDir })
+    const removed = await call(`${CACHE}?server=demo&skill=demo-skill`, { method: 'DELETE' })
+    assert.equal(removed.status, 200)
+    assert.equal(removed.json.ok, true)
+    assert.equal(removed.json.removed, 1)
+    assert.equal(removed.json.bytes, 5)
+    const now = await call(CACHE)
+    assert.equal(now.json.entries.length, 0)
+  })
+
+  it('refuses a method other than GET, HEAD or DELETE', async () => {
+    await activate({ servers: [], cacheDir })
+    const res = await call(CACHE, { method: 'POST' })
+    assert.equal(res.status, 405)
+    assert.equal(res.headers.allow, 'GET, HEAD, DELETE')
+  })
+})
+
+describe('pulling every skill of a server', () => {
+  let cacheDir
+  before(async () => { cacheDir = await mkdtemp(join(tmpdir(), 'dsh-routes-')) })
+  after(async () => { await rm(cacheDir, { recursive: true, force: true }) })
+
+  it('answers with what it pulled and what the cache now holds', async () => {
+    await activate({ servers: [], cacheDir })
+    const res = await call(ACT, { method: 'POST', body: { action: 'pull' } })
+    assert.equal(res.status, 200, res.json?.error)
+    assert.deepEqual(res.json.results, [])
+    assert.equal(res.json.cache.totals.skills, 0)
+  })
+
+  it('reports a named server that does not exist', async () => {
+    await activate({ servers: [], cacheDir })
+    const res = await call(ACT, { method: 'POST', body: { action: 'pull', name: 'nope' } })
+    assert.equal(res.json.results[0].ok, false)
+    assert.match(res.json.results[0].error, /no such server/)
   })
 })

@@ -9,8 +9,11 @@ window.__ModuleLoader__.load({
       zh: {
         title: 'MCP 技能',
         intro: 'MCP 服务器通过 Skills 扩展发布的技能，进入 harness 自己的技能目录。每次加载都按服务器列出的 SHA-256 校验；技能的文件会写入缓存，正文里引用的 relative 路径才用得上。',
-        refreshNow: '刷新',
-        reread: '重读目录',
+        refreshNow: '刷新状态',
+        reread: '重新读取目录',
+        rereadHint: '让服务器重新枚举一次技能清单（会发一次 skills/list）。目录没更新时用它。',
+        refreshHint: '只重新读本页的数字，不联系服务器。',
+        pullHint: '把已列出的技能文件提前下载到缓存，首次使用时不用再等网络。不改变目录。',
         serversOn: '在线服务器',
         skills: '技能',
         files: '文件',
@@ -62,6 +65,17 @@ window.__ModuleLoader__.load({
         byUri: '按 URI 加载',
         byUriHint: '目录可能只列出一部分，或根本没列。知道 URI 时可以直接加载并校验。',
         load: '加载',
+        pullAll: '预取文件',
+        pulling: '预取中…',
+        pullHint: '把技能抓到缓存里，首次使用时不用再等网络',
+        cacheTitle: '缓存',
+        cacheHint: '已经物化到磁盘的技能文件。删掉不影响目录，下次加载会重新取。',
+        cacheEmpty: '还没有物化的技能。',
+        cacheClearAll: '清空全部',
+        skillCol: '技能',
+        filesCol: '文件',
+        sizeCol: '体积',
+        writtenCol: '写入',
         probe: '探测',
         probeFailed: '探测失败',
         lastProbe: '上次探测',
@@ -99,6 +113,9 @@ window.__ModuleLoader__.load({
       title: 'MCP skills',
       intro: "Skills an MCP server publishes with the Skills extension, in this harness's own catalog. Every load is checked against the SHA-256 its server listed; files are written under the cache so a body can reference them.",
       refreshNow: 'Refresh', reread: 'Re-read catalogs', serversOn: 'servers on', skills: 'skills',
+      rereadHint: 'Ask each server to enumerate its skills again (one skills/list per server). Use it when the catalog looks stale.',
+      refreshHint: 'Re-read the numbers on this page only; nothing is asked of the servers.',
+      pullHint: 'Download the listed skills\' files into the cache now, so a first use does not wait on the network. The catalog is unchanged.',
       files: 'files', published: 'published', loads: 'loads', refused: 'refused',
       noServers: 'No servers yet.', noServersHint: 'Add one below: a url for Streamable HTTP, or a command for stdio.',
       configure: 'Servers', behaviour: 'Behaviour', add: '+ Add server', save: 'Save', saving: 'Saving…',
@@ -126,6 +143,7 @@ window.__ModuleLoader__.load({
     const CONFIG_PATH = '/api/dsh-skills-over-mcp/config'
     const ACT_PATH = '/api/dsh-skills-over-mcp/act'
     const LOG_PATH = '/api/dsh-skills-over-mcp/log'
+    const CACHE_PATH = '/api/dsh-skills-over-mcp/cache'
     const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace'
     const LINE = '1px solid color-mix(in srgb, currentColor 14%, transparent)'
     const BOX = {
@@ -313,6 +331,16 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontSize: 13 } }, glyph),
           h('strong', { style: { fontFamily: MONO, fontSize: 13 } }, server.name),
           h(Muted, null, `${server.skills.length} skill(s) · ${loads} load(s) · ` + chips.join(' · ')),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => props.onPull(server.name),
+              title: t('pullHint'),
+              style: { fontSize: 10.5, padding: '1px 7px', cursor: 'pointer' },
+            },
+            props.pulling === server.name ? '…' : t('pullAll'),
+          ),
           h(
             'button',
             {
@@ -731,6 +759,122 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** What the cache holds, and a way to take it back. */
+    function CacheSection(props) {
+      const t = props.t
+      const [state, setState] = React.useState({ loading: true })
+      const [busy, setBusy] = React.useState()
+
+      const load = React.useCallback(async () => {
+        setState((p) => ({ ...p, loading: true }))
+        try {
+          const response = await fetch(CACHE_PATH)
+          setState({ loading: false, data: await response.json() })
+        } catch (error) {
+          setState({ loading: false, error: error instanceof Error ? error.message : String(error) })
+        }
+      }, [])
+
+      React.useEffect(() => { void load() }, [load])
+
+      const remove = async (entry) => {
+        setBusy(entry === undefined ? '*' : `${entry.server}/${entry.skill}`)
+        try {
+          const query = entry === undefined ? '' : `?server=${encodeURIComponent(entry.server)}&skill=${encodeURIComponent(entry.skill)}`
+          const response = await fetch(CACHE_PATH + query, { method: 'DELETE' })
+          const answer = await response.json().catch(() => ({}))
+          if (answer.cache !== undefined) setState({ loading: false, data: answer.cache })
+          else void load()
+          props.onChanged?.()
+        } finally {
+          setBusy(undefined)
+        }
+      }
+
+      const totals = state.data?.totals
+      const entries = state.data?.entries ?? []
+
+      return h(
+        'details',
+        { style: { ...BOX, marginTop: 10 } },
+        h(
+          'summary',
+          { style: { cursor: 'pointer', fontSize: 13 } },
+          h('strong', null, t('cacheTitle')),
+          h(Muted, null,
+            totals === undefined
+              ? ''
+              : `  ${totals.skills} · ${fmtBytes(totals.bytes)}`),
+        ),
+        h('p', { style: { fontSize: 11.5, opacity: 0.7, margin: '6px 0' } }, t('cacheHint')),
+        h('div', { style: { fontSize: 10.5, opacity: 0.55, fontFamily: MONO, marginBottom: 6, wordBreak: 'break-all' } },
+          state.data?.root ?? ''),
+        entries.length === 0
+          ? h('div', { style: { fontSize: 12 } }, h(Muted, null, state.loading === true ? t('loading') : t('cacheEmpty')))
+          : h(
+              'div',
+              null,
+              h(
+                'div',
+                {
+                  style: {
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 46px 64px 1fr 58px',
+                    gap: 8,
+                    fontSize: 11,
+                    opacity: 0.55,
+                    paddingBottom: 2,
+                  },
+                },
+                h('span', null, t('skillCol')),
+                h('span', null, t('filesCol')),
+                h('span', null, t('sizeCol')),
+                h('span', null, t('writtenCol')),
+                h('span', null, ''),
+              ),
+              entries.map((entry, i) =>
+                h(
+                  'div',
+                  {
+                    key: `${entry.server}/${entry.skill}`,
+                    style: {
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 46px 64px 1fr 58px',
+                      gap: 8,
+                      fontSize: 11.5,
+                      padding: '4px 0',
+                      alignItems: 'center',
+                      borderTop: i === 0 ? 'none' : '1px solid color-mix(in srgb, currentColor 8%, transparent)',
+                    },
+                  },
+                  h('span', { style: { fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis' } }, `${entry.server}/${entry.skill}`),
+                  h('span', { style: { fontVariantNumeric: 'tabular-nums', opacity: 0.8 } }, entry.files),
+                  h('span', { style: { fontVariantNumeric: 'tabular-nums', opacity: 0.8 } }, fmtBytes(entry.bytes)),
+                  h('span', { style: { opacity: 0.6 } }, when(entry.updatedAt)),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      onClick: () => void remove(entry),
+                      style: { fontSize: 10.5, padding: '1px 7px', cursor: 'pointer' },
+                    },
+                    busy === `${entry.server}/${entry.skill}` ? '…' : t('remove'),
+                  ),
+                ),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  onClick: () => void remove(undefined),
+                  style: { marginTop: 8, fontSize: 11.5, padding: '3px 12px', cursor: 'pointer' },
+                },
+                busy === '*' ? '…' : t('cacheClearAll'),
+              ),
+            ),
+      )
+    }
+
     /** The audit trail: what was called, what came back, how long it took. */
     function LogSection(props) {
       const t = props.t
@@ -850,6 +994,45 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Keep a render error inside this section.
+     *
+     * A plugin that throws while rendering takes the whole settings page with
+     * it — the user sees white and has nothing to report. Catching here turns
+     * that into a message they can read back, and the rest of the page still
+     * works.
+     */
+    class Boundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: undefined }
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error }
+      }
+
+      render() {
+        if (this.state.error === undefined) return this.props.children
+        const detail = this.state.error instanceof Error ? this.state.error.message : String(this.state.error)
+        return h(
+          'div',
+          { style: { ...BOX, borderColor: 'color-mix(in srgb, #f85149 45%, transparent)' } },
+          h('strong', { style: { fontSize: 13 } }, this.props.title ?? 'MCP skills'),
+          h('div', { style: { fontSize: 12, marginTop: 6, opacity: 0.9 } }, detail),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => this.setState({ error: undefined }),
+              style: { marginTop: 8, fontSize: 11.5, padding: '2px 10px', cursor: 'pointer' },
+            },
+            this.props.retryLabel ?? 'Retry',
+          ),
+        )
+      }
+    }
+
     function Panel(props) {
       const t = props.t ?? ((key) => EN[key] ?? key)
       const [state, setState] = React.useState({ loading: true })
@@ -900,6 +1083,23 @@ window.__ModuleLoader__.load({
         [load],
       )
 
+      const [pulling, setPulling] = React.useState()
+
+      const pull = React.useCallback(async (name) => {
+        setPulling(name ?? '*')
+        try {
+          const response = await fetch(ACT_PATH, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(name === undefined ? { action: 'pull' } : { action: 'pull', name }),
+          })
+          const answer = await response.json().catch(() => ({}))
+          if (answer.status !== undefined) setState((prev) => ({ ...prev, data: answer.status }))
+        } finally {
+          setPulling(undefined)
+        }
+      }, [])
+
       const probe = React.useCallback(async (name) => {
         setProbing(name)
         try {
@@ -934,6 +1134,7 @@ window.__ModuleLoader__.load({
               type: 'button',
               disabled: state.loading === true,
               onClick: () => void load(),
+              title: t('refreshHint'),
               style: { fontSize: 12, padding: '2px 10px', cursor: 'pointer' },
             },
             state.loading === true ? t('loading') : t('refreshNow'),
@@ -943,9 +1144,21 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               onClick: () => void act('refresh'),
+              title: t('rereadHint'),
               style: { fontSize: 12, padding: '2px 10px', cursor: 'pointer' },
             },
             t('reread'),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              onClick: () => void pull(),
+              disabled: pulling !== undefined,
+              title: t('pullHint'),
+              style: { fontSize: 12, padding: '2px 10px', cursor: 'pointer' },
+            },
+            pulling === undefined ? t('pullAll') : t('pulling'),
           ),
           h(Muted, null, h('span', { style: { fontSize: 11 } }, data === undefined ? '' : t('updated') + ' ' + when(data.updatedAt))),
         ),
@@ -986,6 +1199,8 @@ window.__ModuleLoader__.load({
                   server,
                   onTest: (name) => void act('verify', name),
                   onProbe: (name) => void probe(name),
+                  onPull: (name) => void pull(name),
+                  pulling,
                   probing,
                   busyName,
                   results,
@@ -993,6 +1208,7 @@ window.__ModuleLoader__.load({
                 }),
               ),
         state.config === undefined ? null : h(ConfigEditor, { config: state.config, onSaved: () => void load(), t }),
+        h(CacheSection, { t, onChanged: () => void load() }),
         h(LogSection, { t }),
         data === undefined
           ? null
@@ -1013,7 +1229,7 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, DICT), 'dsh-skills-over-mcp: dictionaries')
         const t = ctx.locale.bind(NS)
-        const Bound = () => h(Panel, { t })
+        const Bound = () => h(Boundary, { title: t('title'), retryLabel: t('refreshNow') }, h(Panel, { t }))
         // `label` is the sidebar row's text: the shell renders whatever the
         // registrant gives it and keeps an empty rail entry when none is given.
         // `locale` names the dictionary that text resolves through.

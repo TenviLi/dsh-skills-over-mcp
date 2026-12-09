@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+- **A render error can no longer blank the settings page.** The panel is wrapped in an error boundary: a plugin that throws while rendering used to take the whole page down, leaving white and nothing to report. It now shows the message with a retry, and the rest of Settings keeps working.
+- **The three buttons say what they are.** Refresh re-reads the numbers and touches no server; Re-read catalogs asks each server to enumerate again; Prefetch downloads files into the cache without changing the catalog. Each carries that sentence as a tooltip, and the README has the same table.
+- Prefetch (formerly "Pull"), the cache inventory with per-skill removal, and per-server `retries`/`retryDelayMs` from 1.3.0's follow-up work are documented and tested.
+
 ## 1.3.0
 
 Two things other implementations do that this one did not, both from watching how they behave rather than from reading their feature lists.

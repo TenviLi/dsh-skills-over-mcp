@@ -11,7 +11,7 @@
  * @module
  */
 
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 
 import Schema from '@deepseek-ai/schemastery'
 
@@ -34,6 +34,7 @@ const PROVIDER = 'mcp'
 /** The read-only route that reports what this plugin found. */
 const STATUS_PATH = '/api/dsh-skills-over-mcp/status'
 const LOG_PATH = '/api/dsh-skills-over-mcp/log'
+const CACHE_PATH = '/api/dsh-skills-over-mcp/cache'
 
 /** The route that reads and writes what the panel may change. */
 const CONFIG_PATH = '/api/dsh-skills-over-mcp/config'
@@ -178,14 +179,58 @@ export async function apply(ctx, config) {
               ? 'refresh'
               : body?.action === 'probe'
                 ? 'probe'
-                : uri !== undefined
-                  ? 'load-uri'
-                  : 'verify'
+                : body?.action === 'pull'
+                  ? 'pull'
+                  : uri !== undefined
+                    ? 'load-uri'
+                    : 'verify'
           if (action === 'refresh') {
             pool.catalog = []
             pool.invalidate?.()
             await listSkills(pool, pool.settings, {}).catch(() => undefined)
             send(res, 200, { ok: true, status: buildStatus(pool) })
+            return
+          }
+          if (action === 'pull') {
+            // Loading every skill of a server now, rather than when it is first
+            // used: the files land in the cache checked, so the first real use
+            // does not pay for the network.
+            const wanted = typeof body?.name === 'string' ? [body.name] : [...pool.servers.keys()]
+            const results = []
+            for (const serverName of wanted) {
+              const server = pool.servers.get(serverName)
+              if (server === undefined) {
+                results.push({ server: serverName, ok: false, error: 'no such server' })
+                continue
+              }
+              if (server.conf?.enabled === false) {
+                results.push({ server: serverName, ok: false, error: 'disabled' })
+                continue
+              }
+              const mine = pool.catalog.filter((c) => c.locator?.server === serverName)
+              let pulled = 0
+              let failed = 0
+              const started = Date.now()
+              for (const candidate of mine) {
+                const definition = await loadSkill(pool, candidate, {}).catch(() => undefined)
+                if (definition === undefined) failed += 1
+                else pulled += 1
+              }
+              results.push({ server: serverName, ok: failed === 0, pulled, failed, ms: Date.now() - started })
+              pool.note(serverName, {
+                kind: 'materialize',
+                ok: failed === 0,
+                level: failed === 0 ? 'info' : 'warn',
+                detail: `pulled ${pulled} of ${mine.length} skill(s)`,
+                ms: Date.now() - started,
+              })
+            }
+            send(res, 200, {
+              ok: results.every((r) => r.ok !== false),
+              results,
+              cache: await cacheSnapshot(pool),
+              status: buildStatus(pool),
+            })
             return
           }
           if (action === 'probe') {
@@ -263,6 +308,40 @@ export async function apply(ctx, config) {
         }
       },
     }), `dsh-skills-over-mcp: POST ${ACT_PATH}`)
+
+    // What the cache holds. A GET lists it; a DELETE removes one skill's
+    // directory, or every one for a server, or all of them.
+    web.effect(() => web.webServer.register({
+      kind: 'exact',
+      path: CACHE_PATH,
+      handler: async (req, res) => {
+        const method = req.method ?? 'GET'
+        if (method === 'DELETE') {
+          const url = new URL(req.url ?? CACHE_PATH, 'http://localhost')
+          const server = url.searchParams.get('server') ?? undefined
+          const skill = url.searchParams.get('skill') ?? undefined
+          const snapshot = await cacheSnapshot(pool)
+          const doomed = snapshot.entries.filter(
+            (e) => (server === undefined || e.server === server) && (skill === undefined || e.skill === skill),
+          )
+          for (const entry of doomed) await rm(entry.path, { recursive: true, force: true })
+          const freed = doomed.reduce((n, e) => n + e.bytes, 0)
+          pool.note(undefined, {
+            kind: 'config',
+            detail: `cache cleared: ${doomed.length} skill(s), ${freed} byte(s)${server === undefined ? '' : ` on ${server}`}`,
+          })
+          send(res, 200, { ok: true, removed: doomed.length, bytes: freed, cache: await cacheSnapshot(pool) })
+          return
+        }
+        if (method !== 'GET' && method !== 'HEAD') {
+          res.statusCode = 405
+          res.setHeader('allow', 'GET, HEAD, DELETE')
+          res.end()
+          return
+        }
+        send(res, 200, await cacheSnapshot(pool))
+      },
+    }), `dsh-skills-over-mcp: ${CACHE_PATH}`)
 
     // The same record the panel reads, for a script or a support thread. A GET
     // takes filters from the query string; a DELETE clears what is held.
@@ -343,6 +422,8 @@ export const Config = Schema.object({
       rank: Schema.natural().default(600).description('Precedence against other sources: a lower rank wins a name two sources both offer.'),
       maxFileBytes: Schema.natural().default(0).description('Skip a skill with a file larger than this; 0 leaves the extension’s own 16 MiB ceiling.'),
       timeoutMs: Schema.natural().default(30_000).description('How long one request may take, in milliseconds.'),
+      retries: Schema.natural().default(1).description('How many times a failed call is tried again; each wait doubles.'),
+      retryDelayMs: Schema.natural().default(400).description('The first retry wait, in milliseconds.'),
     }),
   ).default([]).description('One entry per MCP server that publishes skills with the Skills extension.'),
   namespace: Schema.boolean().default(true).description('Prefix each skill name with its server, so two servers cannot shadow each other.'),
@@ -400,6 +481,8 @@ function readConfig(config) {
       env: readHeaders(entry?.env),
       headers: readHeaders(entry?.headers),
       timeoutMs: Number.isFinite(entry?.timeoutMs) ? Number(entry.timeoutMs) : 30_000,
+      retries: Number.isInteger(entry?.retries) && entry.retries >= 0 ? Number(entry.retries) : 1,
+      retryDelayMs: Number.isInteger(entry?.retryDelayMs) && entry.retryDelayMs >= 0 ? Number(entry.retryDelayMs) : 400,
       // A server can be kept without being read: turning one off is not the
       // same as forgetting it, and the key it holds should survive.
       enabled: entry?.enabled !== false,
@@ -1018,6 +1101,99 @@ function note(pool, name, what) {
  * @param {ServerPool} pool - the connections and the resolved settings.
  * @returns {any} the status.
  */
+/**
+ * What is on disk under the cache, per server and per skill.
+ *
+ * The cache grows without anyone asking what it holds: a skill loaded once and
+ * never used again keeps its files. This is the inventory that makes removing
+ * one a decision rather than a guess.
+ *
+ * @param {ServerPool} pool - holds the cache directory.
+ * @returns {Promise<{root: string, entries: Array<Record<string, any>>, totals: Record<string, number>}>} what is there.
+ */
+async function cacheSnapshot(pool) {
+  const root = pool.settings.cacheDir
+  /** @type {Array<Record<string, any>>} */
+  const entries = []
+  let servers = []
+  try {
+    servers = await readdir(root, { withFileTypes: true })
+  } catch {
+    return { root, entries, totals: { skills: 0, files: 0, bytes: 0 } }
+  }
+  for (const serverDir of servers) {
+    if (!serverDir.isDirectory()) continue
+    let skills = []
+    try {
+      skills = await readdir(join(root, serverDir.name), { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const skillDir of skills) {
+      if (!skillDir.isDirectory()) continue
+      const path = join(root, serverDir.name, skillDir.name)
+      const walked = await walkFiles(path)
+      entries.push({
+        server: serverDir.name,
+        skill: skillDir.name,
+        path,
+        files: walked.files,
+        bytes: walked.bytes,
+        updatedAt: walked.updatedAt,
+      })
+    }
+  }
+  entries.sort((a, b) => `${a.server}${a.skill}`.localeCompare(`${b.server}${b.skill}`))
+  return {
+    root,
+    entries,
+    totals: {
+      skills: entries.length,
+      files: entries.reduce((n, e) => n + e.files, 0),
+      bytes: entries.reduce((n, e) => n + e.bytes, 0),
+    },
+  }
+}
+
+/**
+ * Count and size the files under one directory, and find the newest mtime.
+ * @param {string} dir - where to start.
+ * @returns {Promise<{files: number, bytes: number, updatedAt: string | undefined}>} what was found.
+ */
+async function walkFiles(dir) {
+  let files = 0
+  let bytes = 0
+  /** @type {number} */
+  let newest = 0
+  /** @type {string[]} */
+  const stack = [dir]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    let items = []
+    try {
+      items = await readdir(current, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const item of items) {
+      const path = join(current, item.name)
+      if (item.isDirectory()) {
+        stack.push(path)
+        continue
+      }
+      try {
+        const info = await stat(path)
+        files += 1
+        bytes += info.size
+        if (info.mtimeMs > newest) newest = info.mtimeMs
+      } catch {
+        // vanished between the listing and the stat
+      }
+    }
+  }
+  return { files, bytes, updatedAt: newest === 0 ? undefined : new Date(newest).toISOString() }
+}
+
 function buildStatus(pool) {
   const byServer = new Map()
   for (const c of pool.catalog) {

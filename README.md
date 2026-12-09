@@ -101,6 +101,8 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 | `rank` | `600` | 同名优先级：两个来源都提供同一个名字时，小的赢 |
 | `maxFileBytes` | `0` | 单文件超过这个就跳过该技能；`0` 用规范的 16 MiB 上限 |
 | `timeoutMs` | `30000` | 单个请求的超时 |
+| `retries` | `1` | 失败重试次数；每次等待翻倍 |
+| `retryDelayMs` | `400` | 第一次重试前等多久 |
 
 ## 功能
 
@@ -137,6 +139,8 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 - **审计日志**记下每一次 JSON-RPC 调用：`server/discover` 协商到哪个版本、`skills/list` 回了几条几个文件、`resources/read` 取了哪个 URI 多少字节、校验通过还是被拒、文件写了几个——都带耗时。
 - 环形缓冲（默认 500 条），可选镜像成 JSONL，一行一条，`jq` 和日志收集器都能直接读。
 - 密钥**只记名字不记值**：请求头里的网关密钥永远不会进日志；正文默认不记，开了也会先把 `authorization`/`token`/`api-key`/`cookie` 这类字段替换掉。
+- **批量拉取**：一键把某个服务器（或全部服务器）的技能抓到缓存里，带校验。之后首次使用时不再等网络。
+- **缓存清单**：列出已物化的技能、文件数、体积、写入时间，可单个删除或全部清空——删掉不影响目录，下次加载会重新取。
 - **连通性探测**：一键测每个服务器的连接耗时和 `skills/list` 往返，结果留在服务器卡上（`10ms` 这种），保留最近 20 次采样。目录告诉你服务器发布过什么，探测告诉你它**现在**还健康吗。
 - 每个技能的**加载次数、最后加载时间、被拒次数**。
 - 面板显示每个服务器协商到的协议版本、是否声明扩展与 `directoryRead`、每个技能的文件表（含摘要前 8 位）与前置元数据。
@@ -153,7 +157,15 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 
 设置 → **MCP 技能**。上面这几张卡片是全局合计；服务器那一栏是协商到的协议版本、是否声明了 Skills 扩展和 `directoryRead`；技能表列出每个技能的文件数、体积、摘要前 8 位和加载次数，展开还能看到完整前置元数据。
 
-按钮做三件事：重读目录、加载并校验某个技能、**按 URI 直接加载**——列表可能只给了一部分，或根本没给。
+三个按钮各做一件事，别混：
+
+| 按钮 | 做什么 | 碰不碰服务器 |
+| --- | --- | --- |
+| **刷新状态** | 重新读这一页的数字 | 不碰 |
+| **重新读取目录** | 让每个服务器重新枚举一次（各发一次 `skills/list`） | 碰 |
+| **预取文件** | 把已列出的技能文件提前下到缓存，不改目录 | 碰 |
+
+另外每个技能行可以单独**加载并校验**，也可以**按 URI 直接加载**——列表可能只给了一部分，或根本没给。
 
 同样的数据也能从路由拿，方便脚本或排障时直接看：
 
@@ -164,8 +176,11 @@ POST   /api/dsh-skills-over-mcp/act    {"action":"refresh"}
                                        {"action":"verify","name":"…"}
                                        {"uri":"skill://…/SKILL.md"}
                                        {"action":"probe"} | {"action":"probe","name":"…"}
+                                       {"action":"pull"} | {"action":"pull","name":"…"}
 GET    /api/dsh-skills-over-mcp/log    ?limit=&kind=&server=&level=&since=
 DELETE /api/dsh-skills-over-mcp/log    清空内存里的记录
+GET    /api/dsh-skills-over-mcp/cache  已物化的技能与占用
+DELETE /api/dsh-skills-over-mcp/cache  ?server=&skill= 删一个 / 按服务器 / 全部
 ```
 
 排障时最有用的一条：
