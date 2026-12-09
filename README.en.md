@@ -81,6 +81,10 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 | `cacheDir` | `$DSH_HOME/mcp-skill-cache` | Where those files go; a temporary directory without a profile |
 | `refreshMs` | `300000` | Re-read interval when a server sends no `ttlMs` |
 | `descriptionMaxChars` | `1024` | How much of each description reaches the catalog — a **context budget** |
+| `audit` | `true` | Record every call and what each server answered |
+| `auditMaxEntries` | `500` | How many records the ring holds; the oldest are dropped |
+| `auditFile` | — | A JSONL file to mirror into; empty keeps it in memory |
+| `auditBodies` | `false` | Record reply payloads too, with secret-bearing fields redacted |
 
 ### Per server
 
@@ -128,6 +132,9 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 
 ### 📊 Observability
 
+- **An audit log** of every JSON-RPC call: which revision `server/discover` negotiated, how many skills and files `skills/list` returned, which URI `resources/read` fetched and how large it was, whether verification passed or was refused, how many files were written — each with its duration.
+- A ring buffer (500 by default), optionally mirrored to JSONL, one object per line, which `jq` and any log shipper already read.
+- **A key is recorded by name, never by value**: a gateway key in a request header never reaches the log, and payloads are off by default — when on, fields such as `authorization`, `token`, `api-key` and `cookie` are replaced first.
 - **Loads, last load and refusals** per skill.
 - The panel shows each server's negotiated revision, whether it advertises the extension and `directoryRead`, and per skill its file table (with digest prefixes) and front matter.
 - Three read-only routes expose the same data to scripts: `status`, `config`, `act`.
@@ -148,11 +155,13 @@ Three things can be triggered from there: re-reading the catalogs, loading and v
 The same data is readable over routes, for a script or a support thread:
 
 ```
-GET  /api/dsh-skills-over-mcp/status
-GET  /api/dsh-skills-over-mcp/config
-POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
-                                     {"action":"verify","name":"…"}
-                                     {"uri":"skill://…/SKILL.md"}
+GET    /api/dsh-skills-over-mcp/status
+GET    /api/dsh-skills-over-mcp/config
+POST   /api/dsh-skills-over-mcp/act    {"action":"refresh"}
+                                       {"action":"verify","name":"…"}
+                                       {"uri":"skill://…/SKILL.md"}
+GET    /api/dsh-skills-over-mcp/log    ?limit=&kind=&server=&level=&since=
+DELETE /api/dsh-skills-over-mcp/log    forget the records held in memory
 ```
 
 ## Limits
@@ -163,19 +172,33 @@ POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
 - **Front matter is parsed as a subset**- **Front matter is parsed as a subset**: top-level scalars and one level of nesting. Anchors, aliases and block scalars are not interpreted, and a value the parser cannot read makes that skill **fail verification** rather than load unchecked.
 - **No approval prompt.** The harness has no per-skill approval surface for a provider to bind a digest to, so verification runs on every load instead of once at approval time.
 - **A generated skill cannot be verified** unless `allowDynamic` allows it.
+- **The log records server addresses** (never header values). Read it before pasting it somewhere.
 - **`directoryRead` is detected, not exercised** — the materialized copy already lets the model list a directory with ordinary file tools.
 
 ## Development
 
 ```bash
 npm install            # dependencies
-npm test               # node --test, 48 checks
+npm test               # node --test, 68 checks
 npm run test:watch     # while editing
 npm run test:coverage  # Node's own coverage, no extra dependency
 ```
 
 Tests run on Node's built-in `node --test` rather than vitest: the plugin is plain JavaScript with no build, and `node --test` already gives grouping, `--watch` and `--experimental-test-coverage`.
 
+What the suite protects is the path that decides whether a skill loads:
+
+| File | What it covers |
+| --- | --- |
+| `verify.test.mjs` | Digest, size and field-by-field front matter; generated skills and a missing entry |
+| `frontmatter.test.mjs` | The parsed subset: nesting, CRLF, quotes/numbers/booleans, comments |
+| `digest.test.mjs` | The `sha256:` form, over raw bytes rather than a string |
+| `config.test.mjs` | The `Config` defaults — what a fresh install runs on |
+| `audit.test.mjs` | The ring's bound, redaction, the JSONL mirror, a write failure reported once |
+| `routes.test.mjs` | The three documented routes, including that config reads back as written |
+| `provider.test.mjs` | **An in-process fake MCP server** through discovery, verification and materialization; a path that leaves the skill folder, tampered bytes, and the conformance suite's `no-prefetch` rule |
+
+The fake server in `provider.test.mjs` answers only the extension's methods, and exists to prove the two things that must not go wrong: a file the manifest names outside the skill is **not written**, and a skill whose bytes no longer match its digest is **not loaded**.
 
 Layout:
 
@@ -183,6 +206,7 @@ Layout:
 | --- | --- |
 | `index.js` | Host half: skill provider, materialization, status/config/act routes, `Config` schema |
 | `mcp.js` | The official MCP client, plus the SHA-256 / size / frontmatter check |
+| `audit.js` | The audit log: ring buffer, redaction, JSONL mirror |
 | `client.js` | Browser half: the settings page (audit panel and forms) |
 | `docs/DETAIL.md` | The detail page shown in Plugin Manager |
 | `test/*.test.mjs` | `node --test` cases, including the in-process fake server |

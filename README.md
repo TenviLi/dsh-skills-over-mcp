@@ -81,6 +81,10 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 | `cacheDir` | `$DSH_HOME/mcp-skill-cache` | 文件写到哪；没有 profile 时用临时目录 |
 | `refreshMs` | `300000` | 服务器没给 `ttlMs` 时的回读间隔 |
 | `descriptionMaxChars` | `1024` | 每个技能的描述进目录时最多留多少字符（**上下文预算**） |
+| `audit` | `true` | 记录每一次调用和每个服务器的回答 |
+| `auditMaxEntries` | `500` | 内存里留多少条，环形缓冲，超出丢最旧 |
+| `auditFile` | — | JSONL 镜像文件；留空只留内存 |
+| `auditBodies` | `false` | 是否连服务器回的正文一起记（密钥字段已脱敏） |
 
 ### 每个服务器
 
@@ -128,6 +132,9 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 
 ### 📊 观测
 
+- **审计日志**记下每一次 JSON-RPC 调用：`server/discover` 协商到哪个版本、`skills/list` 回了几条几个文件、`resources/read` 取了哪个 URI 多少字节、校验通过还是被拒、文件写了几个——都带耗时。
+- 环形缓冲（默认 500 条），可选镜像成 JSONL，一行一条，`jq` 和日志收集器都能直接读。
+- 密钥**只记名字不记值**：请求头里的网关密钥永远不会进日志；正文默认不记，开了也会先把 `authorization`/`token`/`api-key`/`cookie` 这类字段替换掉。
 - 每个技能的**加载次数、最后加载时间、被拒次数**。
 - 面板显示每个服务器协商到的协议版本、是否声明扩展与 `directoryRead`、每个技能的文件表（含摘要前 8 位）与前置元数据。
 - 三个只读路由把同一份数据暴露给脚本：`status`、`config`、`act`。
@@ -148,11 +155,19 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 同样的数据也能从路由拿，方便脚本或排障时直接看：
 
 ```
-GET  /api/dsh-skills-over-mcp/status
-GET  /api/dsh-skills-over-mcp/config
-POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
-                                     {"action":"verify","name":"…"}
-                                     {"uri":"skill://…/SKILL.md"}
+GET    /api/dsh-skills-over-mcp/status
+GET    /api/dsh-skills-over-mcp/config
+POST   /api/dsh-skills-over-mcp/act    {"action":"refresh"}
+                                       {"action":"verify","name":"…"}
+                                       {"uri":"skill://…/SKILL.md"}
+GET    /api/dsh-skills-over-mcp/log    ?limit=&kind=&server=&level=&since=
+DELETE /api/dsh-skills-over-mcp/log    清空内存里的记录
+```
+
+排障时最有用的一条：
+
+```bash
+curl -s 'localhost:PORT/api/dsh-skills-over-mcp/log?level=warn&limit=50' | jq -r '.records[] | "\(.at) \(.kind) \(.detail)"'
 ```
 
 ## 限制
@@ -163,13 +178,14 @@ POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
 - **前置元数据按子集解析**：顶层标量和一层嵌套。锚点、别名、块标量不解释；解析不出来的值会让该技能**校验失败**，而不是放行。
 - **没有审批弹窗**。harness 没有可供 provider 绑定摘要的逐技能审批界面，所以校验发生在每次加载，而不是审批时一次。
 - **生成型技能无法校验**，除非 `allowDynamic` 允许。
+- **日志会记下服务器地址**（不含请求头的值）。贴出来之前自己看一眼。
 - **`directoryRead` 只做检测，未实际调用**——物化后的副本已经让模型能用普通文件工具列目录。
 
 ## 开发
 
 ```bash
 npm install            # 依赖
-npm test               # node --test，48 项
+npm test               # node --test，68 项
 npm run test:watch     # 改代码时
 npm run test:coverage  # node 自带的覆盖率，无额外依赖
 ```
@@ -184,6 +200,8 @@ npm run test:coverage  # node 自带的覆盖率，无额外依赖
 | `frontmatter.test.mjs` | 子集解析：嵌套、CRLF、引号/数字/布尔、注释 |
 | `digest.test.mjs` | `sha256:` 格式，按原始字节而非字符串 |
 | `config.test.mjs` | `Config` 的默认值——新装就是跑这套默认 |
+| `audit.test.mjs` | 环形缓冲的边界、密钥脱敏、JSONL 镜像与写入失败只报一次 |
+| `routes.test.mjs` | 三条公开路由，含「配置回读的是原形而非解析后的形态」 |
 | `provider.test.mjs` | **进程内假 MCP 服务器**跑通发现→校验→物化；含路径穿越、内容篡改，以及官方 conformance 的 `no-prefetch` 要求（列清单不得读文件） |
 
 `provider.test.mjs` 里的假服务器只答扩展的三个方法，用来证明两件不能出错的事：清单指向技能目录之外的文件**不会被写出**，摘要不再匹配的技能**不会被加载**。
@@ -194,6 +212,7 @@ npm run test:coverage  # node 自带的覆盖率，无额外依赖
 | --- | --- |
 | `index.js` | 宿主半边：技能提供者、物化、状态/配置/动作路由、`Config` schema |
 | `mcp.js` | 官方 MCP 客户端封装 + SHA-256 / size / frontmatter 校验 |
+| `audit.js` | 审计日志：环形缓冲、脱敏、JSONL |
 | `client.js` | 浏览器半边：设置页（审计面板 + 表单） |
 | `docs/DETAIL.md` | 插件管理器里的详情页 |
 | `test/*.test.mjs` | `node --test` 用例，含进程内假服务器 |

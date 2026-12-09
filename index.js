@@ -14,6 +14,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 
 import Schema from '@deepseek-ai/schemastery'
+
+import { Audit } from './audit.js'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 
@@ -31,6 +33,7 @@ const PROVIDER = 'mcp'
 
 /** The read-only route that reports what this plugin found. */
 const STATUS_PATH = '/api/dsh-skills-over-mcp/status'
+const LOG_PATH = '/api/dsh-skills-over-mcp/log'
 
 /** The route that reads and writes what the panel may change. */
 const CONFIG_PATH = '/api/dsh-skills-over-mcp/config'
@@ -52,6 +55,7 @@ const DEFAULT_REFRESH_MS = 300_000
 const DEFAULT_MAX_SKILLS = 100
 
 /** How much of one skill's description reaches the model's catalog. */
+const DEFAULT_AUDIT_ENTRIES = 500
 const DEFAULT_DESCRIPTION_MAX = 1024
 
 /**
@@ -246,11 +250,52 @@ export async function apply(ctx, config) {
         }
       },
     }), `dsh-skills-over-mcp: POST ${ACT_PATH}`)
+
+    // The same record the panel reads, for a script or a support thread. A GET
+    // takes filters from the query string; a DELETE clears what is held.
+    web.effect(() => web.webServer.register({
+      kind: 'exact',
+      path: LOG_PATH,
+      handler: async (req, res) => {
+        const method = req.method ?? 'GET'
+        if (method === 'DELETE') {
+          const held = pool.audit.size.held
+          pool.audit.clear()
+          send(res, 200, { ok: true, cleared: held })
+          return
+        }
+        if (method !== 'GET' && method !== 'HEAD') {
+          res.statusCode = 405
+          res.setHeader('allow', 'GET, HEAD, DELETE')
+          res.end()
+          return
+        }
+        const url = new URL(req.url ?? LOG_PATH, 'http://localhost')
+        const limit = Number(url.searchParams.get('limit') ?? '200')
+        const level = url.searchParams.get('level') ?? undefined
+        const kind = url.searchParams.get('kind') ?? undefined
+        const server = url.searchParams.get('server') ?? undefined
+        const since = url.searchParams.get('since') ?? undefined
+        send(res, 200, {
+          size: pool.audit.size,
+          records: pool.audit.list({
+            limit: Number.isFinite(limit) && limit > 0 ? Math.min(limit, 2000) : 200,
+            ...(level === undefined ? {} : { level: /** @type {any} */ (level) }),
+            ...(kind === undefined ? {} : { kind }),
+            ...(server === undefined ? {} : { server }),
+            ...(since === undefined ? {} : { since }),
+          }),
+        })
+      },
+    }), `dsh-skills-over-mcp: GET ${LOG_PATH}`)
   })
   ctx.effect(() =>
     ctx.skills.registerProvider((control) => {
       pool.watch(control)
       pool.provider = {
+        // Exposed for the tests that assert what the audit recorded; nothing in
+        // the plugin reads it.
+        __pool: pool,
         name: PROVIDER,
         list: (options) => listSkills(pool, pool.settings, options),
         get: (candidate, options) => loadSkill(pool, candidate, options),
@@ -293,6 +338,10 @@ export const Config = Schema.object({
   cacheDir: Schema.string().description('Where those files are written; empty uses a default under DSH_HOME.'),
   refreshMs: Schema.natural().default(300_000).description('Re-read interval when a server sends no `ttlMs`.'),
   descriptionMaxChars: Schema.natural().default(1024).description('How much of each description reaches the catalog.'),
+  audit: Schema.boolean().default(true).description('Keep a record of every call this plugin made and what each server answered.'),
+  auditMaxEntries: Schema.natural().default(500).description('How many records to hold in memory; the oldest are dropped.'),
+  auditFile: Schema.string().description('A JSONL file to mirror records into; empty keeps them in memory only.'),
+  auditBodies: Schema.boolean().default(false).description('Record reply payloads too, with secret-bearing fields redacted.'),
 })
 
 /**
@@ -363,6 +412,13 @@ function readConfig(config) {
       Number.isInteger(raw.descriptionMaxChars) && raw.descriptionMaxChars > 0
         ? Number(raw.descriptionMaxChars)
         : DEFAULT_DESCRIPTION_MAX,
+    audit: raw.audit !== false,
+    auditMaxEntries:
+      Number.isInteger(raw.auditMaxEntries) && raw.auditMaxEntries > 0
+        ? Number(raw.auditMaxEntries)
+        : DEFAULT_AUDIT_ENTRIES,
+    auditFile: typeof raw.auditFile === 'string' ? raw.auditFile.trim() : '',
+    auditBodies: raw.auditBodies === true,
   }
 }
 
@@ -421,10 +477,23 @@ class ServerPool {
   constructor(ctx, settings) {
     this.ctx = ctx
     this.settings = settings
+    /**
+     * What this plugin did, kept whether or not anyone is looking.
+     *
+     * Recording starts before the first connection, so the reason a server
+     * never connected is in the log rather than only in the harness log.
+     * @type {Audit}
+     */
+    this.audit = new Audit({
+      maxEntries: settings.auditMaxEntries ?? DEFAULT_AUDIT_ENTRIES,
+      file: settings.auditFile,
+      bodies: settings.auditBodies,
+    })
+    this.auditEnabled = settings.audit !== false
     /** @type {Map<string, SkillsServer>} */
     this.servers = new Map()
     for (const entry of settings.servers) {
-      const server = new SkillsServer(entry)
+      const server = new SkillsServer({ ...entry, audit: (event) => this.note(entry.name, event) })
       // The connection answers requests; the row's settings (enabled, include,
       // exclude, maxSkills) are not its business, so they travel beside it
       // rather than on it.
@@ -473,6 +542,21 @@ class ServerPool {
       if (this.timer !== undefined) clearTimeout(this.timer)
       this.timer = undefined
     }, { once: true })
+  }
+
+  /**
+   * Record one event, attributing it to its server.
+   *
+   * Auditing can be turned off, but records already made stay: the point of a
+   * log is what happened, not what would have happened under today's settings.
+   *
+   * @param {string | undefined} server - the server it concerned, when there was one.
+   * @param {Record<string, any>} event - what happened.
+   * @returns {void}
+   */
+  note(server, event) {
+    if (this.auditEnabled === false) return
+    this.audit.record(server === undefined ? event : { ...event, server })
   }
 
   /**
@@ -580,6 +664,13 @@ async function loadSkill(pool, candidate, options) {
       // there is nothing to check it against. That is a policy call, not a
       // technical one: off unless the user allowed it.
       if (!pool.settings.allowDynamic) {
+        note(pool, candidate.name, 'refusal')
+        pool.note(locator.server, {
+          kind: 'verify',
+          ok: false,
+          level: 'warn',
+          detail: `${candidate.name}: generated content, no digest to check (allowDynamic is off)`,
+        })
         warn(pool.ctx, `${candidate.name}: its content is generated, so it cannot be verified; set allowDynamic to load such skills anyway`)
         return undefined
       }
@@ -616,6 +707,12 @@ async function loadSkill(pool, candidate, options) {
       checked = verifyEntry(entry, again)
       if (!checked.ok) {
         note(pool, candidate.name, 'refusal')
+        pool.note(locator.server, {
+          kind: 'verify',
+          ok: false,
+          level: 'error',
+          detail: `${candidate.name}: ${checked.why} (after skills/get)`,
+        })
         warn(pool.ctx, `${candidate.name}: still ${checked.why} after skills/get`)
         return undefined
       }
@@ -634,6 +731,12 @@ async function loadSkill(pool, candidate, options) {
         warn(pool.ctx, `${candidate.name}: its files were not written (${describe(error)})`)
       }
     }
+    pool.note(locator.server, {
+      kind: 'verify',
+      ok: true,
+      bytes: checked.body.length,
+      detail: `${candidate.name}: digest and front matter match`,
+    })
     note(pool, candidate.name, 'load')
     return {
       name: candidate.name,
@@ -739,6 +842,18 @@ async function reconfigure(pool, next, raw) {
   const kept = new Map(pool.servers)
   pool.settings = next
   if (raw !== undefined) pool.raw = raw
+  // The log survives a settings change: re-reading a catalog must not erase the
+  // record that explains why it changed. Only its bound and destination move.
+  pool.auditEnabled = next.audit !== false
+  pool.audit.configure({
+    maxEntries: next.auditMaxEntries,
+    file: next.auditFile,
+    bodies: next.auditBodies,
+  })
+  pool.note(undefined, {
+    kind: 'config',
+    detail: `settings applied: ${next.servers.length} server(s)`,
+  })
   const servers = new Map()
   for (const entry of next.servers) {
     const existing = kept.get(entry.name)
@@ -749,7 +864,7 @@ async function reconfigure(pool, next, raw) {
       continue
     }
     await existing?.close().catch(() => {})
-    const server = new SkillsServer(entry)
+    const server = new SkillsServer({ ...entry, audit: (event) => pool.note(entry.name, event) })
     server.conf = entry
     server.ctx = pool.ctx
     servers.set(entry.name, server)
@@ -856,6 +971,8 @@ function buildStatus(pool) {
       files: servers.reduce((n, s) => n + s.skills.reduce((m, k) => m + k.files, 0), 0),
       bytes: servers.reduce((n, s) => n + s.skills.reduce((m, k) => m + k.bytes, 0), 0),
     },
+    // What the log holds, so the panel can show it without a second request.
+    audit: { ...pool.audit.size, enabled: pool.auditEnabled !== false },
   }
 }
 
@@ -893,6 +1010,7 @@ async function writeStatus(pool) {
 async function materialize(pool, server, entry, shown, signal) {
   if (entry.resources === 'dynamic') throw new Error('a generated skill has no manifest to write from')
   const root = resolve(pool.settings.cacheDir, server.name, shown)
+  let written = 0
   for (const file of entry.resources) {
     const relative = file.uri.startsWith(entry.uri.replace(/\/SKILL\.md$/, '/'))
       ? file.uri.slice(entry.uri.replace(/\/SKILL\.md$/, '/').length)
@@ -922,6 +1040,14 @@ async function materialize(pool, server, entry, shown, signal) {
     }
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, bytes)
+    written += 1
+  }
+  if (written > 0) {
+    pool.note(server.name, {
+      kind: 'materialize',
+      ok: true,
+      detail: `${shown}: wrote ${written} of ${entry.resources.length} file(s) to ${root}`,
+    })
   }
   return root
 }

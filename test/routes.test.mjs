@@ -59,12 +59,15 @@ async function activate(config) {
  * @param {string} path
  * @param {{method?: string, body?: unknown}} [options]
  */
-async function call(path, options = {}) {
+async function call(target, options = {}) {
+  // A query string addresses the same handler; only the path selects it.
+  const path = target.split('?')[0]
   const handler = routes.get(path)
   assert.ok(handler !== undefined, `no route at ${path}`)
   const written = { status: 0, headers: {}, body: '' }
   const req = {
     method: options.method ?? 'GET',
+    url: target,
     async *[Symbol.asyncIterator]() {
       if (options.body === undefined) return
       yield Buffer.from(JSON.stringify(options.body))
@@ -85,6 +88,7 @@ async function call(path, options = {}) {
 const STATUS = '/api/dsh-skills-over-mcp/status'
 const CONFIG = '/api/dsh-skills-over-mcp/config'
 const ACT = '/api/dsh-skills-over-mcp/act'
+const LOG = '/api/dsh-skills-over-mcp/log'
 
 describe('the status route', () => {
   let cacheDir
@@ -201,5 +205,50 @@ describe('the action route', () => {
     const res = await call(ACT)
     assert.equal(res.status, 405)
     assert.equal(res.headers.allow, 'POST')
+  })
+})
+
+describe('the log route', () => {
+  let cacheDir
+  before(async () => { cacheDir = await mkdtemp(join(tmpdir(), 'dsh-routes-')) })
+  after(async () => { await rm(cacheDir, { recursive: true, force: true }) })
+
+  it('answers with the records and what the ring holds', async () => {
+    await activate({ servers: [], cacheDir })
+    // A config change is recorded, so there is at least one entry to read.
+    await call(CONFIG, { method: 'POST', body: { config: { servers: [] } } })
+    const res = await call(LOG)
+    assert.equal(res.status, 200)
+    assert.equal(Array.isArray(res.json.records), true)
+    assert.equal(typeof res.json.size.held, 'number')
+    assert.equal(typeof res.json.size.max, 'number')
+  })
+
+  it('takes a limit and a kind from the query string', async () => {
+    await activate({ servers: [], cacheDir })
+    await call(LOG, { method: 'DELETE' })
+    await call(CONFIG, { method: 'POST', body: { config: { servers: [] } } })
+    const limited = await call(`${LOG}?limit=1`)
+    assert.equal(limited.json.records.length <= 1, true)
+    const wrongKind = await call(`${LOG}?kind=read`)
+    assert.equal(wrongKind.json.records.length, 0)
+  })
+
+  it('clears on DELETE and says how many it dropped', async () => {
+    await activate({ servers: [], cacheDir })
+    await call(CONFIG, { method: 'POST', body: { config: { servers: [] } } })
+    const cleared = await call(LOG, { method: 'DELETE' })
+    assert.equal(cleared.status, 200)
+    assert.equal(cleared.json.ok, true)
+    assert.equal(typeof cleared.json.cleared, 'number')
+    const after = await call(LOG)
+    assert.equal(after.json.records.length, 0)
+  })
+
+  it('refuses a method other than GET, HEAD or DELETE', async () => {
+    await activate({ servers: [], cacheDir })
+    const res = await call(LOG, { method: 'POST' })
+    assert.equal(res.status, 405)
+    assert.equal(res.headers.allow, 'GET, HEAD, DELETE')
   })
 })

@@ -161,6 +161,17 @@ describe('the provider against a live fake server', () => {
     assert.equal(candidates[0].invocation.modelInvocable, true)
   })
 
+  it('records the capabilities it actually read, not the empty ones it started with', async () => {
+    // A log that says "skills extension: no" about a server that declared it is
+    // worse than no log: it sends a reader looking in the wrong place.
+    const { provider } = await activate({ ...withServer(server.url), cacheDir })
+    await provider.list({})
+    const connect = provider.__pool.audit.list({ kind: 'connect' })[0]
+    assert.ok(connect !== undefined, 'a connect was recorded')
+    assert.match(connect.detail, /skills extension: yes/)
+    assert.match(connect.detail, /directoryRead/)
+  })
+
   it('drops the namespace when asked to', async () => {
     const { provider } = await activate({ ...withServer(server.url), cacheDir, namespace: false })
     const observation = await provider.list({})

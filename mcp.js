@@ -198,6 +198,57 @@ function sameValue(got, want) {
 /**
  * One MCP server's skills, over Streamable HTTP or stdio.
  */
+/**
+ * Which audit kind a JSON-RPC method belongs to.
+ * @param {string} method - the method name.
+ * @returns {string} the kind a log groups it under.
+ */
+function auditKindOf(method) {
+  if (method === 'skills/list') return 'list'
+  if (method === 'skills/get') return 'get'
+  if (method === 'resources/read') return 'read'
+  if (method === 'resources/directory/read') return 'read'
+  if (method === 'server/discover') return 'discover'
+  if (method === 'initialize') return 'initialize'
+  return 'list'
+}
+
+/**
+ * One line describing what a reply contained.
+ *
+ * Auditing means being able to answer "why did it see three skills and not
+ * four" later, so counts and the TTL are worth recording even when the call
+ * succeeded.
+ *
+ * @param {string} method - the method that answered.
+ * @param {any} result - its result.
+ * @param {any} params - what was asked.
+ * @returns {string} a short account.
+ */
+function describeResult(method, result, params) {
+  if (method === 'skills/list') {
+    const skills = Array.isArray(result?.skills) ? result.skills : []
+    const files = skills.reduce((n, s) => n + (Array.isArray(s?.resources) ? s.resources.length : 0), 0)
+    const ttl = Number.isFinite(result?.ttlMs) ? ` · ttl ${result.ttlMs}ms` : ' · no ttl'
+    const dynamic = skills.filter((s) => s?.resources === 'dynamic').length
+    return `${skills.length} skill(s), ${files} file(s)${ttl}${dynamic > 0 ? `, ${dynamic} dynamic` : ''}`
+  }
+  if (method === 'skills/get') {
+    const name = result?.skill?.frontmatter?.name ?? params?.uri
+    return `refreshed ${String(name)}`
+  }
+  if (method === 'resources/read') {
+    const contents = Array.isArray(result?.contents) ? result.contents : []
+    const bytes = contents.reduce((n, c) => n + (typeof c?.text === 'string' ? c.text.length : 0), 0)
+    return `${String(params?.uri ?? '')} · ${bytes} byte(s)`
+  }
+  if (method === 'server/discover' || method === 'initialize') {
+    const versions = Array.isArray(result?.supportedVersions) ? result.supportedVersions.join(', ') : ''
+    return versions === '' ? 'ok' : versions
+  }
+  return 'ok'
+}
+
 export class SkillsServer {
   /**
    * @param {object} options - how to reach it.
@@ -208,8 +259,9 @@ export class SkillsServer {
    * @param {Record<string, string>} [options.env] - the variables it runs with.
    * @param {Record<string, string>} [options.headers] - headers every request carries, such as a gateway key.
    * @param {number} [options.timeoutMs] - how long one request may take.
+   * @param {(event: Record<string, any>) => void} [options.audit] - told about every call, so what a server answered is recorded rather than guessed.
    */
-  constructor({ name, url, command, args = [], env = {}, headers = {}, timeoutMs = 30_000 }) {
+  constructor({ name, url, command, args = [], env = {}, headers = {}, timeoutMs = 30_000, audit }) {
     this.name = name
     this.url = url
     this.command = command
@@ -217,6 +269,8 @@ export class SkillsServer {
     this.env = env
     this.headers = headers
     this.timeoutMs = timeoutMs
+    /** @type {((event: Record<string, any>) => void) | undefined} */
+    this.audit = typeof audit === 'function' ? audit : undefined
     /** @type {Client | undefined} */
     this.client = undefined
     /** @type {Promise<void> | undefined} */
@@ -271,8 +325,20 @@ export class SkillsServer {
             })
       await client.connect(transport, signal === undefined ? {} : { signal })
       this.client = client
+      // Read what the server declared BEFORE recording it: a log line that
+      // reports yesterday's capabilities is worse than no log line.
       this.capabilities = client.getServerCapabilities?.() ?? {}
       this.protocolVersion = client.getNegotiatedProtocolVersion?.()
+      this.audit?.({
+        kind: 'connect',
+        method: 'initialize',
+        ok: true,
+        detail:
+          `${this.protocolVersion ?? 'unknown revision'} · ` +
+          `skills extension: ${this.servesSkills ? 'yes' : 'no'}` +
+          (this.readsDirectories ? ' · directoryRead' : ''),
+        payload: { protocolVersion: this.protocolVersion, capabilities: this.capabilities },
+      })
     })().finally(() => {
       this.connecting = undefined
     })
@@ -295,8 +361,9 @@ export class SkillsServer {
    */
   async request(method, params, signal) {
     await this.connect(signal)
+    const started = Date.now()
     try {
-      return await this.client.request(
+      const result = await this.client.request(
         { method, params },
         // An accept-anything result schema: this plugin reads extension methods
         // the SDK has no schema for, and validating them against a guess would
@@ -304,8 +371,26 @@ export class SkillsServer {
         ResultSchema,
         signal === undefined ? undefined : { signal },
       )
+      this.audit?.({
+        kind: auditKindOf(method),
+        method,
+        ok: true,
+        ms: Date.now() - started,
+        detail: describeResult(method, result, params),
+        payload: result,
+      })
+      return result
     } catch (error) {
-      throw new McpError(codeOf(error), messageOf(error))
+      const detail = messageOf(error)
+      this.audit?.({
+        kind: 'error',
+        method,
+        ok: false,
+        level: 'error',
+        ms: Date.now() - started,
+        detail,
+      })
+      throw new McpError(codeOf(error), detail)
     }
   }
 

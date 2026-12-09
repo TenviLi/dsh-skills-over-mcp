@@ -62,6 +62,19 @@ window.__ModuleLoader__.load({
         byUri: '按 URI 加载',
         byUriHint: '目录可能只列出一部分，或根本没列。知道 URI 时可以直接加载并校验。',
         load: '加载',
+        audit: '审计日志',
+        auditHint: '每一次调用和每个服务器的回答。密钥只记名字，不记值；正文默认不记。',
+        auditEmpty: '还没有记录。读一次目录或加载一个技能就会出现。',
+        auditClear: '清空',
+        auditFileError: '日志文件写不进去',
+        auditFile: '日志文件',
+        auditFileHint: 'JSONL，一行一条；留空只留在内存里。',
+        auditMax: '内存条数',
+        auditMaxHint: '环形缓冲，超出就丢最旧的。',
+        auditBodies: '记录正文',
+        auditBodiesHint: '记下服务器回的正文（密钥字段已脱敏）。排障时有用，平常占空间。',
+        allKinds: '全部类型',
+        allLevels: '全部级别',
         advanced: '高级',
         cacheDir: '缓存目录',
         cacheDirHint: '技能文件写在这里；留空用默认目录。',
@@ -106,6 +119,7 @@ window.__ModuleLoader__.load({
     const STATUS_PATH = '/api/dsh-skills-over-mcp/status'
     const CONFIG_PATH = '/api/dsh-skills-over-mcp/config'
     const ACT_PATH = '/api/dsh-skills-over-mcp/act'
+    const LOG_PATH = '/api/dsh-skills-over-mcp/log'
     const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace'
     const LINE = '1px solid color-mix(in srgb, currentColor 14%, transparent)'
     const BOX = {
@@ -549,6 +563,12 @@ window.__ModuleLoader__.load({
         cacheDir: config.cacheDir ?? '',
         refreshSeconds: Math.round((config.refreshMs ?? 300000) / 1000),
         descriptionMaxChars: config.descriptionMaxChars ?? 1024,
+        auditFile: config.auditFile ?? '',
+        auditMaxEntries: config.auditMaxEntries ?? 500,
+      }))
+      const [audit, setAudit] = React.useState(() => ({
+        on: config.audit !== false,
+        bodies: config.auditBodies === true,
       }))
 
       const clean = (server) => {
@@ -581,6 +601,10 @@ window.__ModuleLoader__.load({
                 cacheDir: adv.cacheDir,
                 refreshMs: Math.max(1, Number(adv.refreshSeconds) || 1) * 1000,
                 descriptionMaxChars: Math.max(1, Number(adv.descriptionMaxChars) || 1),
+                audit: audit.on,
+                auditBodies: audit.bodies,
+                auditFile: adv.auditFile,
+                auditMaxEntries: Math.max(1, Number(adv.auditMaxEntries) || 1),
               },
             }),
           })
@@ -654,6 +678,22 @@ window.__ModuleLoader__.load({
             label(t('refresh'), text(adv.refreshSeconds, (v) => setAdv((p) => ({ ...p, refreshSeconds: v })), '300'), t('refreshHint')),
             label(t('descriptionMax'), text(adv.descriptionMaxChars, (v) => setAdv((p) => ({ ...p, descriptionMaxChars: v })), '1024'), t('descriptionMaxHint')),
           ),
+          h('div', { style: { marginTop: 10 } }, h('strong', { style: { fontSize: 12.5 } }, t('audit'))),
+          label(t('auditFile'), text(adv.auditFile, (v) => setAdv((p) => ({ ...p, auditFile: v })), '/path/to/audit.jsonl', true), t('auditFileHint')),
+          label(t('auditMax'), text(adv.auditMaxEntries, (v) => setAdv((p) => ({ ...p, auditMaxEntries: v })), '500'), t('auditMaxHint')),
+          h(
+            'label',
+            { style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, cursor: 'pointer', marginTop: 6 } },
+            h('input', { type: 'checkbox', checked: audit.on, onChange: (e) => setAudit((p) => ({ ...p, on: e.target.checked })) }),
+            t('audit'),
+          ),
+          h(
+            'label',
+            { style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, cursor: 'pointer', marginTop: 4 } },
+            h('input', { type: 'checkbox', checked: audit.bodies, onChange: (e) => setAudit((p) => ({ ...p, bodies: e.target.checked })) }),
+            t('auditBodies'),
+          ),
+          h('div', { style: { fontSize: 10.5, opacity: 0.6, margin: '2px 0 0 21px' } }, t('auditBodiesHint')),
         ),
         error === undefined ? null : h('p', { style: { fontSize: 12, opacity: 0.85 } }, error),
         h(
@@ -667,6 +707,125 @@ window.__ModuleLoader__.load({
           busy ? t('saving') : t('save'),
         ),
         h(ByUri, { t }),
+      )
+    }
+
+    /** The audit trail: what was called, what came back, how long it took. */
+    function LogSection(props) {
+      const t = props.t
+      const [state, setState] = React.useState({ loading: true })
+      const [kind, setKind] = React.useState('')
+      const [level, setLevel] = React.useState('')
+
+      const load = React.useCallback(async () => {
+        setState((p) => ({ ...p, loading: true }))
+        try {
+          const query = new URLSearchParams()
+          query.set('limit', '200')
+          if (kind !== '') query.set('kind', kind)
+          if (level !== '') query.set('level', level)
+          const response = await fetch(`${LOG_PATH}?${query}`)
+          const data = await response.json()
+          setState({ loading: false, data })
+        } catch (error) {
+          setState({ loading: false, error: error instanceof Error ? error.message : String(error) })
+        }
+      }, [kind, level])
+
+      React.useEffect(() => { void load() }, [load])
+
+      const clear = async () => {
+        await fetch(LOG_PATH, { method: 'DELETE' })
+        void load()
+      }
+
+      const records = state.data?.records ?? []
+      const size = state.data?.size
+      const kinds = ['connect', 'discover', 'initialize', 'list', 'get', 'read', 'verify', 'materialize', 'config', 'error']
+      const tone = (r) => (r.level === 'error' ? 1 : r.level === 'warn' ? 0.85 : 0.62)
+
+      return h(
+        'details',
+        { style: { ...BOX, marginTop: 10 } },
+        h(
+          'summary',
+          { style: { cursor: 'pointer', fontSize: 13 } },
+          h('strong', null, t('audit')),
+          h(Muted, null,
+            `  ${size === undefined ? '' : `${size.held}/${size.max}`}`,
+            size?.file === undefined ? '' : `  ·  ${size.file}`),
+        ),
+        h(
+          'p',
+          { style: { fontSize: 11.5, opacity: 0.7, margin: '6px 0' } },
+          t('auditHint'),
+        ),
+        size?.fileError === undefined
+          ? null
+          : h('p', { style: { fontSize: 11.5, margin: '2px 0' } }, `⚠ ${t('auditFileError')}: ${size.fileError}`),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 } },
+          h(
+            'select',
+            {
+              value: kind,
+              onChange: (e) => setKind(e.target.value),
+              style: { ...FIELD, width: 'auto' },
+            },
+            h('option', { value: '' }, t('allKinds')),
+            kinds.map((k) => h('option', { key: k, value: k }, k)),
+          ),
+          h(
+            'select',
+            {
+              value: level,
+              onChange: (e) => setLevel(e.target.value),
+              style: { ...FIELD, width: 'auto' },
+            },
+            h('option', { value: '' }, t('allLevels')),
+            h('option', { value: 'warn' }, 'warn+'),
+            h('option', { value: 'error' }, 'error'),
+          ),
+          h(
+            'button',
+            { type: 'button', onClick: () => void load(), style: { fontSize: 11.5, padding: '3px 10px', cursor: 'pointer' } },
+            state.loading === true ? t('loading') : t('refreshNow'),
+          ),
+          h(
+            'button',
+            { type: 'button', onClick: () => void clear(), style: { fontSize: 11.5, padding: '3px 10px', cursor: 'pointer' } },
+            t('auditClear'),
+          ),
+        ),
+        records.length === 0
+          ? h('div', { style: { fontSize: 12 } }, h(Muted, null, t('auditEmpty')))
+          : h(
+              'div',
+              { style: { maxHeight: 320, overflowY: 'auto' } },
+              records.map((r, i) =>
+                h(
+                  'div',
+                  {
+                    key: `${r.at}-${i}`,
+                    style: {
+                      display: 'grid',
+                      gridTemplateColumns: '54px 74px 90px 1fr 42px',
+                      gap: 8,
+                      fontSize: 11,
+                      padding: '3px 0',
+                      borderTop: i === 0 ? 'none' : '1px solid color-mix(in srgb, currentColor 8%, transparent)',
+                      opacity: tone(r),
+                    },
+                  },
+                  h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, r.at.slice(11, 19)),
+                  h('span', null, r.kind),
+                  h('span', { style: { fontFamily: MONO, overflow: 'hidden', textOverflow: 'ellipsis' } }, r.server ?? '—'),
+                  h('span', { title: r.detail ?? '' }, r.detail ?? ''),
+                  h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, r.ms === undefined ? '' : `${r.ms}ms`),
+                ),
+              ),
+            ),
       )
     }
 
@@ -794,6 +953,7 @@ window.__ModuleLoader__.load({
                 }),
               ),
         state.config === undefined ? null : h(ConfigEditor, { config: state.config, onSaved: () => void load(), t }),
+        h(LogSection, { t }),
         data === undefined
           ? null
           : h(

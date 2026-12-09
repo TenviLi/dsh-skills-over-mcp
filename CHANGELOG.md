@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0
+
+- **An audit log.** Every JSON-RPC call is recorded with its duration and what came back: the revision `server/discover` negotiated, how many skills and files `skills/list` returned, which URI `resources/read` fetched, whether verification passed, how many files were written. The status route shows the present; this shows how it got there.
+- Bounded by design: a fixed-size ring (500 by default) with an optional JSONL mirror, one object per line.
+- It cannot record a credential. Headers are never logged by value, and payload previews are off unless asked for — and redacted when on (`authorization`, `token`, `api-key`, `cookie`, `secret`, `password`).
+- New route: `GET /api/dsh-skills-over-mcp/log` with `limit`/`kind`/`server`/`level`/`since`, and `DELETE` to clear.
+- A panel section with the same records, filterable by kind and level.
+- Four settings: `audit`, `auditMaxEntries`, `auditFile`, `auditBodies`.
+- Fixed while building it: the connect record was written before the capabilities were read, so it claimed `skills extension: no` about servers that declared it — a misleading log is worse than none. File writes are also serialized, because two `appendFile` calls started together land in whatever order the filesystem finishes them.
+
 ## 1.1.2
 
 Documentation only.
