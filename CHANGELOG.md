@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0
+
+- **`${NAME}` in a header value** expands from the environment, so a gateway key is written once and never in the patch's own text. A name that is not set is left as written, rather than becoming an empty string.
+- **`rank`** per server: which source wins a skill name two of them offer.
+- **`maxFileBytes`** per server: a local ceiling below the extension's own 16 MiB.
+- **Load a skill by URI** (`POST /api/dsh-skills-over-mcp/act` with `{"uri": …}`), for a listing that omitted it.
+- The Client module registers under the package's own name; a mismatch meant the browser half was looked up under an id no package carried. CI fails if the two drift again.
+- Tests moved to `node --test`: **48 checks**, line coverage 90%, including the three routes and the conformance suite's `no-prefetch` requirement that a listing must not read a skill's files.
+- Two diagrams, one per language, drawn as SVG.
+- The install section covers the CLI (`dsh plugin --profile web add`) as well as the desktop interface, and says which profile the CLI refuses.
+
 ## 1.0.0
 
 First release.
