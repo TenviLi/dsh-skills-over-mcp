@@ -1,8 +1,15 @@
+<div align="center">
+
 # dsh-skills-over-mcp
 
-**English** · [简体中文](README.md)
+[简体中文](README.md) · [**English**](README.en.md)
 
-Serve an MCP server's [Skills-extension (SEP-2640)](https://modelcontextprotocol.io/extensions/skills/overview) skills in [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)'s own skill catalog.
+[![npm][badge-npm]][npm] [![downloads][badge-dl]][npm] [![ci][badge-ci]][ci] [![license][badge-lic]][license] [![node][badge-node]][npm]
+
+Serve an MCP server's [Skills-extension (SEP-2640)](https://modelcontextprotocol.io/extensions/skills/overview) skills<br>
+in [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)'s own skill catalog.
+
+</div>
 
 A server publishes a catalog: one entry per skill with its `SKILL.md` front matter, and a `{uri, digest, size}` triple for every file. This plugin registers a skill provider that reads it — so those skills appear beside the ones on disk and load the same way, with the bytes staying on the server, and every load checked against the SHA-256 the server listed.
 
@@ -74,18 +81,49 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 | `enabled` | `true` | `false` keeps the row and its key without reading it |
 | `include` / `exclude` | — | Name patterns, `*` matching any run; matched against the shown and the published name; `exclude` wins |
 | `maxSkills` | `100` | How many of this server's skills the catalog may carry |
+| `rank` | `600` | Name precedence: of two sources offering one name, the lower rank wins |
+| `maxFileBytes` | `0` | Skip a skill with a file larger than this; `0` uses the specification's 16 MiB |
 | `timeoutMs` | `30000` | One request's timeout |
 
 ## What it does
 
-- **Discovers** each server's skills and merges them into the catalog the model and the user already use. Nothing new to learn — they load through the same `skill` tool.
-- **Verifies every load**: the bytes are hashed and compared with the entry's `digest` and `size`, and the `SKILL.md` front matter is compared **field by field** with the entry's. That is the host's obligation under the specification, not the server's.
-- **Recovers the way the specification defines**: when a read no longer matches, it refreshes that **one** skill with `skills/get` and reads again, instead of re-enumerating the catalog.
-- **Materializes the files**, so a body that says "read `references/FORMS.md`" resolves against real files the harness's own tools can open. One already matching is not fetched again.
-- **Counts uses**: loads, last load and refusals per skill. A catalog entry costs context whether or not it is ever used, so which skills earn that budget is worth knowing.
-- **Honors `disable-model-invocation`**: such a skill stays out of the model's catalog and remains available to the user.
-- **Ignores `allowed-tools`**, as the specification requires of a host for a skill that arrived over MCP — a remote server populating it is **requesting elevated access on this machine**, not declaring a property of its own.
-- **Speaks both protocol eras**: the official MCP client SDK negotiates `2026-07-28` or falls back to the handshake, so a server on the new revision and one that predates it are both served.
+### Discovery and loading
+
+- Reads every page of `skills/list` and merges them into the catalog the harness **already** has — nothing new to learn, the model loads them with the same `skill` tool.
+- Re-reads when the server's `ttlMs` is up; the panel can re-read on demand, or load one skill at a time.
+- A listing may be partial, so **a known URI is enough to load one**, whether or not it was listed.
+- Speaks Streamable HTTP or stdio; the official MCP client SDK negotiates the era (`2026-07-28`, falling back to the handshake).
+
+### Integrity
+
+- **Every load is checked**: SHA-256 over the bytes, the byte count, and the `SKILL.md` front matter compared **field by field** with the entry. That is the host's obligation under the specification, not the server's.
+- On a mismatch it recovers the way the specification defines: `skills/get` refreshes **that one** skill, then it reads again — never a re-enumeration of the catalog.
+- A generated skill (`"resources": "dynamic"`) publishes no digest and is **declined by default**; `allowDynamic` admits it.
+- A skill with `disable-model-invocation` stays out of the model's catalog and remains available to the user.
+- `allowed-tools` is **ignored** — the specification requires a host to ignore it for a skill that arrived over MCP; a remote server filling it in is asking for elevated access on this machine.
+
+### Files
+
+- Verified files are written to a cache, so a body that says "read `references/FORMS.md`" resolves against something the harness's own file tools can open.
+- A file already matching is **not fetched again**; one that no longer matches is.
+- If they cannot be written, the skill is still readable and verified — only the reason is reported.
+
+### Naming and filtering
+
+- Skill names get a `<server>-` prefix by default, so two servers cannot shadow each other; `rank` decides a name two of them both offer.
+- `include`/`exclude` globs filter by name, matched against both the shown and the published name; `exclude` wins.
+- A per-server `maxSkills` cap and a global `descriptionMaxChars` budget — **a catalog entry costs context whether or not it is ever used**, and these two are what control that cost.
+
+### Observability
+
+- **Loads, last load and refusals** per skill.
+- The panel shows each server's negotiated revision, whether it advertises the extension and `directoryRead`, and per skill its file table (with digest prefixes) and front matter.
+- Three read-only routes expose the same data to scripts: `status`, `config`, `act`.
+
+### Configuration
+
+- **Sixteen settings**, editable in the panel, applied immediately, kept across restarts; a `Config` schema lets the harness render and validate a native form.
+- What the panel saves lives in the cache directory, with the profile's patch as the default.
 
 ## Inspect it
 
@@ -130,3 +168,12 @@ Layout:
 ## License
 
 [MIT](LICENSE)
+
+[badge-npm]: https://img.shields.io/npm/v/dsh-skills-over-mcp?color=2f81f7
+[badge-dl]: https://img.shields.io/npm/dm/dsh-skills-over-mcp
+[badge-ci]: https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml/badge.svg
+[badge-lic]: https://img.shields.io/npm/l/dsh-skills-over-mcp
+[badge-node]: https://img.shields.io/badge/node-%E2%89%A522-1f883d
+[npm]: https://www.npmjs.com/package/dsh-skills-over-mcp
+[ci]: https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml
+[license]: https://github.com/TenviLi/dsh-skills-over-mcp/blob/main/LICENSE

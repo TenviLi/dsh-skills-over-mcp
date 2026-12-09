@@ -1,8 +1,15 @@
+<div align="center">
+
 # dsh-skills-over-mcp
 
-[English](README.en.md) · **简体中文**
+[**简体中文**](README.md) · [English](README.en.md)
 
-把 MCP 服务器通过 [Skills 扩展（SEP-2640）](https://modelcontextprotocol.io/extensions/skills/overview) 发布的技能，接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 自己的技能目录。
+[![npm][badge-npm]][npm] [![downloads][badge-dl]][npm] [![ci][badge-ci]][ci] [![license][badge-lic]][license] [![node][badge-node]][npm]
+
+把 MCP 服务器通过 [Skills 扩展（SEP-2640）](https://modelcontextprotocol.io/extensions/skills/overview) 发布的技能，<br>
+接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 自己的技能目录。
+
+</div>
 
 服务器会发布一份技能清单：每个技能带 `SKILL.md` 的前置元数据，以及每个文件的 `{uri, digest, size}`。这个插件注册一个技能提供者去读它——于是那些技能和磁盘上的技能并排出现、用同样的方式加载，而字节留在服务器上，每次加载都按服务器列出的 SHA-256 校验。
 
@@ -74,18 +81,49 @@ npm install
 | `enabled` | `true` | 关掉时保留配置和密钥，但不读它 |
 | `include` / `exclude` | — | 名字通配模式，`*` 匹配任意字符；同时匹配显示名和发布名；`exclude` 优先 |
 | `maxSkills` | `100` | 这个服务器最多贡献多少个技能进目录 |
+| `rank` | `600` | 同名优先级：两个来源都提供同一个名字时，小的赢 |
+| `maxFileBytes` | `0` | 单文件超过这个就跳过该技能；`0` 用规范的 16 MiB 上限 |
 | `timeoutMs` | `30000` | 单个请求的超时 |
 
-## 它做了什么
+## 功能
 
-- **发现**：读每个服务器的清单，合并进模型和用户已经在用的那个目录。不需要学新东西——用同一个 `skill` 工具加载。
-- **每次加载都校验**：字节做哈希，和条目的 `digest`、`size` 比对；`SKILL.md` 的前置元数据和条目**逐字段**比对。这是规范放在 host 身上的要求，不是服务器的义务。
-- **按规范的方式恢复**：读到的内容和条目对不上时，用 `skills/get` 刷新那**一个**技能再读一次——不重新枚举整个目录。
-- **物化文件**：正文说「读 `references/FORMS.md`」时，文件已经是磁盘上校验过的实体，harness 自己的文件工具就能打开。已存在且摘要匹配的不会重下。
-- **记录使用**：每个技能的加载次数、最后加载时间、被拒次数。目录条目无论用不用都占上下文，所以哪些技能在挣这份预算值得知道。
-- **尊重 `disable-model-invocation`**：这类技能不进模型的目录，仍对用户可用。
-- **忽略 `allowed-tools`**：规范要求 host 对 MCP 来源的技能忽略它——远端服务器填这个字段是在**请求本机的更高权限**，不是在声明它自己的属性。
-- **双协议时代**：官方 MCP 客户端 SDK 会协商到 `2026-07-28`，不支持时回退到握手，所以新版服务器和老版服务器都能接。
+### 发现与加载
+
+- 读 `skills/list` 的全部分页，把技能合并进 harness **已有的**那个目录——不需要学新工具，模型用同一个 `skill` 加载。
+- 服务器给的 `ttlMs` 一到就重读；面板上也能手动重读，或对单个技能触发一次加载。
+- 一份清单可能只列出一部分，所以**知道 URI 就能直接加载**，不要求它出现在列表里。
+- 走 Streamable HTTP 或 stdio；协议时代由官方 MCP 客户端 SDK 协商（`2026-07-28`，不支持时回退到握手）。
+
+### 完整性
+
+- **每次加载都校验**：字节做 SHA-256、比对字节数，`SKILL.md` 的前置元数据与条目**逐字段**比对。这是规范放在 host 身上的义务，不是服务器的。
+- 不符时按规范的方式恢复：用 `skills/get` 只刷新**那一个**技能再读一次，不重新枚举整个目录。
+- 生成型技能（`"resources": "dynamic"`）不发布摘要，**默认拒绝**；`allowDynamic` 才放行。
+- `disable-model-invocation` 的技能不进模型目录，仍对用户可用。
+- `allowed-tools` 被**忽略**——规范要求 host 对 MCP 来源的技能忽略它，远端填这个字段是在请求本机更高的权限。
+
+### 文件
+
+- 校验通过的文件写入缓存，于是正文说「读 `references/FORMS.md`」时，harness 自己的文件工具就能打开。
+- 已存在且摘要匹配的文件**不重复下载**；不匹配的重新取。
+- 写不进去也不影响技能本身可读——只报告原因。
+
+### 命名与筛选
+
+- 默认给技能名加 `<服务器>-` 前缀，两个服务器不会互相遮蔽；`rank` 决定同名时谁赢。
+- `include`/`exclude` 通配筛选，同时匹配显示名和发布名，`exclude` 优先。
+- 每服务器 `maxSkills` 上限、全局 `descriptionMaxChars` 预算——**目录条目即使从不用也占上下文**，这两项控制的是这份开销。
+
+### 观测
+
+- 每个技能的**加载次数、最后加载时间、被拒次数**。
+- 面板显示每个服务器协商到的协议版本、是否声明扩展与 `directoryRead`、每个技能的文件表（含摘要前 8 位）与前置元数据。
+- 三个只读路由把同一份数据暴露给脚本：`status`、`config`、`act`。
+
+### 配置
+
+- **16 项**，面板里改、立即生效、重启保留；`Config` schema 让 harness 渲染并校验原生表单。
+- 面板里的改动存在缓存目录，profile 里的 patch 作为默认值。
 
 ## 看一眼
 
@@ -130,3 +168,12 @@ node test/selftest.mjs     # 自检：校验、front matter、命名、配置解
 ## 许可
 
 [MIT](LICENSE)
+
+[badge-npm]: https://img.shields.io/npm/v/dsh-skills-over-mcp?color=2f81f7
+[badge-dl]: https://img.shields.io/npm/dm/dsh-skills-over-mcp
+[badge-ci]: https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml/badge.svg
+[badge-lic]: https://img.shields.io/npm/l/dsh-skills-over-mcp
+[badge-node]: https://img.shields.io/badge/node-%E2%89%A522-1f883d
+[npm]: https://www.npmjs.com/package/dsh-skills-over-mcp
+[ci]: https://github.com/TenviLi/dsh-skills-over-mcp/actions/workflows/ci.yml
+[license]: https://github.com/TenviLi/dsh-skills-over-mcp/blob/main/LICENSE
