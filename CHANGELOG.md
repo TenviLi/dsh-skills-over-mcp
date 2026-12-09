@@ -3,7 +3,8 @@
 ## 1.1.1
 
 - `engines.dsh` is `>=0.2.0-rc.1` rather than a list of rc lines copied from another manifest. The manager rejects an install whose range the running version misses, so this is a gate and not metadata; the value was confirmed by installing against it.
-- Both READMEs gain a Contributing section.
+- Both READMEs gain a Contributing section, written as prose rather than as a list of rules.
+- The settings panel has a screenshot in both READMEs. It is a mock, drawn from the panel's own styles: no real server was connected to make it.
 
 ## 1.1.0
 

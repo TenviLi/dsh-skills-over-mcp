@@ -137,13 +137,15 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 - **Sixteen settings**, editable in the panel, applied immediately, kept across restarts; a `Config` schema lets the harness render and validate a native form.
 - What the panel saves lives in the cache directory, with the profile's patch as the default.
 
-## 🖥 In the interface
+## Settings panel
 
-Settings → **MCP skills** shows each server's negotiated revision, whether it advertises the extension and `directoryRead`, and per skill: its file table (with digest prefixes), front matter, and use counts.
+<img src="assets/panel.png" alt="The MCP skills settings panel: totals, a server with its skill table, and the configuration form" width="880">
 
-From there: re-read the catalogs, load and verify one skill, or **load one by URI** when a listing was partial or absent.
+Settings → **MCP skills**. The cards at the top are the totals; the server row carries its negotiated revision, whether it advertised the Skills extension, and `directoryRead`; the table gives each skill its file count, size, digest prefix and load count, and expanding a row shows its full front matter.
 
-Three routes expose the same data to anything else:
+Three things can be triggered from there: re-reading the catalogs, loading and verifying one skill, and **loading one by URI** — a listing may be partial or absent.
+
+The same data is readable over routes, for a script or a support thread:
 
 ```
 GET  /api/dsh-skills-over-mcp/status
@@ -167,7 +169,7 @@ POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
 
 ```bash
 npm install            # dependencies
-npm test               # node --test, 36 checks
+npm test               # node --test, 48 checks
 npm run test:watch     # while editing
 npm run test:coverage  # Node's own coverage, no extra dependency
 ```
@@ -187,19 +189,13 @@ Layout:
 
 ## Contributing
 
-A useful report is rarer than a polished patch. If you have something to say:
+Say what went wrong; a complete report is not a precondition. The single most useful thing is usually that server card in the settings panel — it records the negotiated revision, whether the server advertised the Skills extension, and the error text when something failed. Paste that and it locates far more than "it does not work".
 
-- **A skill did not appear** — look at that server's card in the settings page first: the negotiated revision, whether the extension was advertised, and the error text are all there. Paste that; it locates far more than "it does not work".
-- **A server behaves off-spec** — include its `server/discover` and `skills/list` replies (redacted). The specification's edge cases are where this plugin is most likely to be wrong, and an instance beats a description.
-- **Changing code** — run `npm test` first; 48 checks finish in seconds. A new verification rule should arrive with a case: the ones in `test/verify.test.mjs` are the template, each standing for a "should have refused but admitted" or "should have admitted but refused".
+If the problem is on the server's side, include its `server/discover` and `skills/list` replies, with keys and addresses redacted. The specification's edge cases are where this plugin is most likely to be wrong, and a real response beats a description of one.
 
-You do not need an issue before a pull request, but **a change to protocol behaviour should say what it rests on** — which sentence of SEP-2640, or which scenario in the conformance suite. This plugin's value is that it keeps to the rules, not that it does more.
+Change the code directly — you do not need an issue first. One request: when you add a verification rule, add a case with it. The ones already in `test/verify.test.mjs` are the template, each standing for a specific way to be wrong — refused when it should have admitted, or admitted when it should have refused. The suite runs in seconds, and a case costs far less than the regression it stops.
 
-```bash
-npm install
-npm test                 # 48 checks, no network
-npm run test:coverage    # about 90% lines
-```
+For a change to protocol behaviour, say what it rests on: which sentence of SEP-2640, or which scenario in the conformance suite. This plugin's value is that it keeps to the rules, not that it does more.
 
 ## License
 
