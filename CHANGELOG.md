@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2
+
+Documentation only.
+
+- The settings panel has a picture in both READMEs, drawn from the component's own styles rather than captured from a connected install.
+- "Inspect it" is now "Settings panel" — a heading should name the thing, and no other second-level heading carries an emoji.
+- Contributing reads as prose instead of a list of rules, and no longer repeats the commands the Development section already gave.
+
 ## 1.1.1
 
 - `engines.dsh` is `>=0.2.0-rc.1` rather than a list of rc lines copied from another manifest. The manager rejects an install whose range the running version misses, so this is a gate and not metadata; the value was confirmed by installing against it.
