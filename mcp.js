@@ -371,9 +371,14 @@ export class SkillsServer {
         return await this.#once(method, params, signal, started, attempt)
       } catch (error) {
         if (attempt >= this.retries || signal?.aborted === true) throw error
-        // A call that failed may fail for a reason that outlives the attempt —
-        // a server restarting, a gateway blip. Waiting longer each time costs a
-        // slow failure and saves a spurious one.
+        // Retry only a call that never reached an answer.
+        //
+        // A numeric code means the server replied with a JSON-RPC error: it is
+        // alive, and it said no. Retrying that costs the backoff and changes
+        // nothing — a skill whose bytes no longer match is not going to start
+        // matching because we asked again. A string code is the transport
+        // failing, which is the case a retry is for.
+        if (typeof codeOf(error) === 'number') throw error
         await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs * 2 ** attempt))
         this.audit?.({
           kind: 'error',

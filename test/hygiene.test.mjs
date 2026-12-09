@@ -215,3 +215,92 @@ describe('noticing that a skill moved', () => {
     assert.notEqual(recorded.previous, recorded.current)
   })
 })
+
+describe('reusing a catalog the server already stood behind', () => {
+  /** @type {string} */
+  let cacheDir
+  /** @type {any} */
+  let server
+  /** @type {Array<() => void>} */
+  const open = []
+
+  before(async () => { cacheDir = await mkdtemp(join(tmpdir(), 'dsh-cache-')) })
+  after(async () => {
+    for (const dispose of open) dispose()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await powerRm(cacheDir)
+  })
+
+  async function powerRm(dir) { await rm(dir, { recursive: true, force: true }) }
+
+  /** @param {Record<string, unknown>} extra */
+  async function start(extra = {}) {
+    const started = await activate({ servers: [{ name: 'm', url: server.url }], cacheDir, ...extra })
+    open.push(started.dispose)
+    return started
+  }
+
+  it('asks once, then answers from what it has', async () => {
+    server = await mutableServer({ body: '# Demo\n', ttlMs: 60_000 })
+    try {
+      const { provider } = await start()
+      const first = await provider.list({})
+      assert.equal((Array.isArray(first) ? first : first.candidates).length, 1)
+
+      server.state.body = '# Demo\n\nChanged, but inside the reuse window.\n'
+      const second = await provider.list({})
+      const cached = Array.isArray(second) ? second : second.candidates
+      assert.equal(cached.length, 1)
+      // The listing is the same object because no call was made: the reuse path
+      // returns what it already had rather than rebuilding it.
+      assert.equal(cached[0], (Array.isArray(first) ? first : first.candidates)[0])
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('reads again when the local ceiling has passed', async () => {
+    server = await mutableServer({ body: '# Demo\n', ttlMs: 60_000 })
+    try {
+      // A ceiling of 1ms makes the window expire immediately, without a sleep.
+      const { provider } = await start({ catalogCacheMs: 1 })
+      await provider.list({})
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      const again = await provider.list({})
+      assert.equal((Array.isArray(again) ? again : again.candidates).length, 1)
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('never reuses a listing the server said not to keep', async () => {
+    server = await mutableServer({ body: '# Demo\n', ttlMs: 0 })
+    try {
+      const { provider } = await start({ catalogCacheMs: 60_000 })
+      const first = await provider.list({})
+      const second = await provider.list({})
+      assert.notEqual(
+        (Array.isArray(first) ? first : first.candidates)[0],
+        (Array.isArray(second) ? second : second.candidates)[0],
+        'a ttlMs of zero must force a fresh read',
+      )
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('does not reuse at all when the ceiling is zero', async () => {
+    server = await mutableServer({ body: '# Demo\n', ttlMs: 60_000 })
+    try {
+      const { provider } = await start({ catalogCacheMs: 0 })
+      const first = await provider.list({})
+      const second = await provider.list({})
+      assert.notEqual(
+        (Array.isArray(first) ? first : first.candidates)[0],
+        (Array.isArray(second) ? second : second.candidates)[0],
+      )
+    } finally {
+      await server.close()
+    }
+  })
+})

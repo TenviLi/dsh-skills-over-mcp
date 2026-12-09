@@ -56,6 +56,7 @@ const DEFAULT_REFRESH_MS = 300_000
 const DEFAULT_MAX_SKILLS = 100
 
 /** How much of one skill's description reaches the model's catalog. */
+const DEFAULT_CATALOG_CACHE_MS = 30_000
 const DEFAULT_AUDIT_ENTRIES = 500
 const DEFAULT_DESCRIPTION_MAX = 1024
 
@@ -189,9 +190,13 @@ export async function apply(ctx, config) {
                     ? 'load-uri'
                     : 'verify'
           if (action === 'refresh') {
+            // A manual re-read must reach the servers even when the catalog is
+            // still inside its reuse window: the user asked because they think
+            // it is stale.
             pool.catalog = []
+            pool.catalogAt = 0
             pool.invalidate?.()
-            await listSkills(pool, pool.settings, {}).catch(() => undefined)
+            await listSkills(pool, pool.settings, { force: true }).catch(() => undefined)
             send(res, 200, { ok: true, status: buildStatus(pool) })
             return
           }
@@ -227,7 +232,7 @@ export async function apply(ctx, config) {
             await reconfigure(pool, readConfig(nextRaw), nextRaw)
             // reconfigure drops the catalog; without this the panel would show
             // an empty list right after the exclusion that emptied it.
-            await listSkills(pool, pool.settings, {}).catch(() => undefined)
+            await listSkills(pool, pool.settings, { force: true }).catch(() => undefined)
             send(res, 200, {
               ok: true,
               excluded: pattern,
@@ -487,6 +492,7 @@ export const Config = Schema.object({
   allowDynamic: Schema.boolean().default(false).description('Load skills whose content is generated and therefore unverifiable.'),
   cacheDir: Schema.string().description('Where those files are written; empty uses a default under DSH_HOME.'),
   refreshMs: Schema.natural().default(300_000).description('Re-read interval when a server sends no `ttlMs`.'),
+  catalogCacheMs: Schema.natural().default(30_000).description('How long a catalog may be reused without asking the server again, whatever `ttlMs` it sent; 0 disables the reuse.'),
   descriptionMaxChars: Schema.natural().default(1024).description('How much of each description reaches the catalog.'),
   verifyEveryLoad: Schema.boolean().default(true).description('Hash and compare a skill on every load. Off verifies the first time a skill version is seen and then trusts it — cheaper, and weaker.'),
   audit: Schema.boolean().default(true).description('Keep a record of every call this plugin made and what each server answered.'),
@@ -565,6 +571,8 @@ function readConfig(config) {
       Number.isInteger(raw.descriptionMaxChars) && raw.descriptionMaxChars > 0
         ? Number(raw.descriptionMaxChars)
         : DEFAULT_DESCRIPTION_MAX,
+    catalogCacheMs:
+      Number.isInteger(raw.catalogCacheMs) && raw.catalogCacheMs >= 0 ? Number(raw.catalogCacheMs) : DEFAULT_CATALOG_CACHE_MS,
     verifyEveryLoad: raw.verifyEveryLoad !== false,
     audit: raw.audit !== false,
     auditMaxEntries:
@@ -682,6 +690,11 @@ class ServerPool {
      * @type {Map<string, {at: string, previous: string, current: string}>}
      */
     this.changes = new Map()
+    /** When the catalog in hand was read, and how long it may be reused. */
+    this.catalogAt = 0
+    this.catalogReuseMs = 0
+    /** The last status written, so an unchanged one is not written again. */
+    this.lastStatusText = undefined
     /** @type {(() => void) | undefined} */
     this.invalidate = undefined
     /** @type {NodeJS.Timeout | undefined} */
@@ -846,6 +859,17 @@ class ServerPool {
  * @returns {Promise<{candidates: any[], complete: boolean}>} the candidates and whether every server answered.
  */
 async function listSkills(pool, settings, options) {
+  // Reuse the catalog the server already stood behind.
+  //
+  // `ttlMs` is the server's own statement of how long its listing may be kept,
+  // and a host that re-asks on every turn spends a round trip to learn nothing.
+  // The local ceiling is the other half: a server may claim an hour, and a user
+  // who adds a skill should not wait an hour to see it.
+  const reuseMs = pool.catalogReuseMs
+  const fresh = reuseMs > 0 && Date.now() - pool.catalogAt < reuseMs
+  if (fresh && options.force !== true && pool.catalogAt > 0) {
+    return { candidates: pool.catalog, complete: true, cached: true }
+  }
   /** @type {any[]} */
   const candidates = []
   let complete = true
@@ -922,6 +946,12 @@ async function listSkills(pool, settings, options) {
   // A state file the user, a support thread, or a future settings page can
   // read: the catalog is otherwise invisible between the plugin and the model.
   pool.catalog = candidates
+  pool.catalogAt = Date.now()
+  const ceiling = pool.settings.catalogCacheMs ?? DEFAULT_CATALOG_CACHE_MS
+  const fromServer = shortestTtl
+  // No ceiling means no reuse; a server's zero also means no reuse.
+  pool.catalogReuseMs =
+    ceiling === 0 ? 0 : Math.min(fromServer === undefined ? ceiling : fromServer, ceiling)
   await writeStatus(pool)
   return { candidates, complete }
 }
@@ -1182,6 +1212,8 @@ async function reconfigure(pool, next, raw) {
   for (const [name, server] of kept) if (!servers.has(name)) await server.close().catch(() => {})
   pool.servers = servers
   pool.catalog = []
+  pool.catalogAt = 0
+  pool.catalogReuseMs = 0
   pool.uses.clear()
   pool.errors.clear()
   pool.invalidate?.()
@@ -1403,7 +1435,12 @@ function buildStatus(pool) {
 async function writeStatus(pool) {
   try {
     await mkdir(pool.settings.cacheDir, { recursive: true })
-    await writeFile(join(pool.settings.cacheDir, 'status.json'), `${JSON.stringify(buildStatus(pool), null, 2)}\n`)
+    const text = `${JSON.stringify(buildStatus(pool), null, 2)}\n`
+  // Written on every listing, and a listing may happen every turn: an unchanged
+  // file is not worth the write.
+  if (pool.lastStatusText === text) return
+  await writeFile(join(pool.settings.cacheDir, 'status.json'), text)
+  pool.lastStatusText = text
   } catch (error) {
     warn(pool.ctx, `status.json was not written (${describe(error)})`)
   }

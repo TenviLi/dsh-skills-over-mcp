@@ -81,6 +81,7 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 | `allowDynamic` | `false` | 是否加载"内容动态生成、无法校验"的技能 |
 | `cacheDir` | `$DSH_HOME/mcp-skill-cache` | 文件写到哪；没有 profile 时用临时目录 |
 | `refreshMs` | `300000` | 服务器没给 `ttlMs` 时的回读间隔 |
+| `catalogCacheMs` | `30000` | 目录最多复用多久不再问服务器；`0` 关闭复用。**取它与服务器 `ttlMs` 的较小值** |
 | `descriptionMaxChars` | `1024` | 每个技能的描述进目录时最多留多少字符（**上下文预算**） |
 | `audit` | `true` | 记录每一次调用和每个服务器的回答 |
 | `auditMaxEntries` | `500` | 内存里留多少条，环形缓冲，超出丢最旧 |
@@ -139,6 +140,7 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 - **审计日志**记下每一次 JSON-RPC 调用：`server/discover` 协商到哪个版本、`skills/list` 回了几条几个文件、`resources/read` 取了哪个 URI 多少字节、校验通过还是被拒、文件写了几个——都带耗时。
 - 环形缓冲（默认 500 条），可选镜像成 JSONL，一行一条，`jq` 和日志收集器都能直接读。
 - 密钥**只记名字不记值**：请求头里的网关密钥永远不会进日志；正文默认不记，开了也会先把 `authorization`/`token`/`api-key`/`cookie` 这类字段替换掉。
+- **目录有缓存**：服务器用 `ttlMs` 承诺了清单能保留多久，所以复用是它授权的。实际取 `min(ttlMs, catalogCacheMs)`——**服务器说 0 就不复用，本地上限防止一个声称一小时的服务器让新技能一小时看不见**。面板的「重新读取目录」和 `invalidate()` 一律穿透。
 - **目录开销可见**：顶部显示整个目录占多少 token（估算）、有几个技能从未加载过、有几个内容变了。技能表里每个技能显示自己的 token 成本和加载次数。
 - **一键排除**：对从没用过、或描述特别贵的技能，直接加进该服务器的 `exclude`，目录里立刻消失——想撤就在配置里删掉那条模式。
 - **内容变更检测**：记住每个技能上次的摘要，服务器悄悄改了内容就在面板上标 `● 变了` 并写进审计日志，附前后摘要。基准存在内存里，重启后重建，不谎报。
@@ -200,6 +202,7 @@ curl -s 'localhost:PORT/api/dsh-skills-over-mcp/log?level=warn&limit=50' | jq -r
 - **前置元数据按子集解析**：顶层标量和一层嵌套。锚点、别名、块标量不解释；解析不出来的值会让该技能**校验失败**，而不是放行。
 - **没有审批弹窗**。harness 没有可供 provider 绑定摘要的逐技能审批界面，所以校验发生在每次加载，而不是审批时一次。
 - **生成型技能无法校验**，除非 `allowDynamic` 允许。
+- **`status.json` 内容不变就不写**：一次 `list()` 一次落盘，而 `list()` 可能每轮都发生。
 - **`verifyEveryLoad: false` 是一条真实的取舍**：它把「每次加载都证明字节没变」换成「这个版本证明过一次」。已经验证过的版本被服务器悄悄替换、而清单也跟着改了，这个模式**不会**发现。默认是每次校验，理由见上面那条警告。
 - **日志会记下服务器地址**（不含请求头的值）。贴出来之前自己看一眼。
 - **`directoryRead` 只做检测，未实际调用**——物化后的副本已经让模型能用普通文件工具列目录。
@@ -227,6 +230,7 @@ npm run test:coverage  # node 自带的覆盖率，无额外依赖
 | `routes.test.mjs` | 三条公开路由，含「配置回读的是原形而非解析后的形态」 |
 | `stdio.test.mjs` | **真子进程**跑 stdio：连接、列清单、加载物化、二进制不存在时不挂住 |
 | `hygiene.test.mjs` | token 估算、摘要签名、内容变更被记录 |
+| `retry.test.mjs` | 服务器回了错误就不重试——数字 code 表示拿到了回答 |
 | `provider.test.mjs` | **进程内假 MCP 服务器**跑通发现→校验→物化；含路径穿越、内容篡改，以及官方 conformance 的 `no-prefetch` 要求（列清单不得读文件） |
 
 `provider.test.mjs` 里的假服务器只答扩展的三个方法，用来证明两件不能出错的事：清单指向技能目录之外的文件**不会被写出**，摘要不再匹配的技能**不会被加载**。

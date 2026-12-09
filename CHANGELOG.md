@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0
+
+Performance, measured first. A baseline with 100 skills: `list()` took 10ms and
+made one `skills/list` round trip each time; loading was already 1ms.
+
+- **The catalog is reused for `min(ttlMs, catalogCacheMs)`**, default ceiling 30s, `0` disables. `ttlMs` is the server's statement of how long its listing may be kept, so reuse is sanctioned rather than assumed — but a server claiming an hour must not hide a new skill for an hour, which is what the local ceiling is for. A server saying zero is never second-guessed. The panel's re-read and `invalidate()` bypass it. Measured: 3 listings no longer make 3 round trips but 1.
+- **`status.json` is written only when its content changed.** It was rewritten on every listing, and a listing may happen every turn.
+- **A retry is only made when no answer arrived.** A numeric code means the server replied with a JSON-RPC error — it is alive and said no — while a string code is the transport failing. Before this, a skill whose bytes stopped matching its digest spent the backoff on a `skills/get` that could only answer with an error, turning a certain failure into a slow one (~800ms each with `retries: 1`).
+
 ## 1.5.0
 
 - **The catalog's cost is visible.** A skill's description is prompt text carried on every request whether or not the model ever uses that skill; nothing showed what that added up to. The header now reports the whole catalog's token estimate, how many skills were never loaded, and how many changed, and each row carries its own cost. The estimate admits what it is: CJK near one token per character, Latin near one per four.

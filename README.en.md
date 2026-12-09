@@ -81,6 +81,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 | `allowDynamic` | `false` | Load skills whose content is generated and therefore unverifiable |
 | `cacheDir` | `$DSH_HOME/mcp-skill-cache` | Where those files go; a temporary directory without a profile |
 | `refreshMs` | `300000` | Re-read interval when a server sends no `ttlMs` |
+| `catalogCacheMs` | `30000` | The longest a catalog is reused without asking again; `0` disables reuse. **The lower of this and the server's `ttlMs`** |
 | `descriptionMaxChars` | `1024` | How much of each description reaches the catalog — a **context budget** |
 | `audit` | `true` | Record every call and what each server answered |
 | `auditMaxEntries` | `500` | How many records the ring holds; the oldest are dropped |
@@ -139,6 +140,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 - **An audit log** of every JSON-RPC call: which revision `server/discover` negotiated, how many skills and files `skills/list` returned, which URI `resources/read` fetched and how large it was, whether verification passed or was refused, how many files were written — each with its duration.
 - A ring buffer (500 by default), optionally mirrored to JSONL, one object per line, which `jq` and any log shipper already read.
 - **A key is recorded by name, never by value**: a gateway key in a request header never reaches the log, and payloads are off by default — when on, fields such as `authorization`, `token`, `api-key` and `cookie` are replaced first.
+- **The catalog is reused**: `ttlMs` is the server's own statement of how long its listing may be kept, so reuse is sanctioned rather than assumed. The window is `min(ttlMs, catalogCacheMs)` — a server saying zero is never second-guessed, and the local ceiling stops a server claiming an hour from hiding a new skill for an hour. The panel's re-read and `invalidate()` go straight through.
 - **What the catalog costs is visible**: the header shows the whole catalog's token estimate, how many skills were never loaded, and how many changed. Each row carries its own cost and load count.
 - **One-click exclude** for a skill that is never used or expensive: the pattern goes into that server's `exclude` and the skill leaves the catalog at once; delete the pattern to bring it back.
 - **Content-change detection**: the digest signature of each skill is remembered, so a server rewriting one shows as `● changed` with the previous and current digest, and is written to the audit log. The baseline is in memory, so a restart rebuilds it rather than reporting everything as changed.
@@ -194,6 +196,7 @@ DELETE /api/dsh-skills-over-mcp/cache  ?server=&skill= one, a server, or all
 - **Front matter is parsed as a subset**- **Front matter is parsed as a subset**: top-level scalars and one level of nesting. Anchors, aliases and block scalars are not interpreted, and a value the parser cannot read makes that skill **fail verification** rather than load unchecked.
 - **No approval prompt.** The harness has no per-skill approval surface for a provider to bind a digest to, so verification runs on every load instead of once at approval time.
 - **A generated skill cannot be verified** unless `allowDynamic` allows it.
+- **`status.json` is written only when it changed**: one disk write per listing, and a listing may happen every turn.
 - **`verifyEveryLoad: false` is a real trade**: it replaces "prove the bytes every load" with "this version was proven once". A verified version swapped out and its manifest updated to match will **not** be caught. The default verifies every load, for the reason in the warning above.
 - **The log records server addresses** (never header values). Read it before pasting it somewhere.
 - **`directoryRead` is detected, not exercised** — the materialized copy already lets the model list a directory with ordinary file tools.
@@ -221,6 +224,7 @@ What the suite protects is the path that decides whether a skill loads:
 | `routes.test.mjs` | The three documented routes, including that config reads back as written |
 | `stdio.test.mjs` | **A real child process** over stdio: connect, list, load and materialize, and a missing binary that fails without hanging |
 | `hygiene.test.mjs` | The token estimate, the digest signature, a rewrite being recorded |
+| `retry.test.mjs` | An answered error is not retried: a numeric code means a reply arrived |
 | `provider.test.mjs` | **An in-process fake MCP server** through discovery, verification and materialization; a path that leaves the skill folder, tampered bytes, and the conformance suite's `no-prefetch` rule |
 
 The fake server in `provider.test.mjs` answers only the extension's methods, and exists to prove the two things that must not go wrong: a file the manifest names outside the skill is **not written**, and a skill whose bytes no longer match its digest is **not loaded**.
