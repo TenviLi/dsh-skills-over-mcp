@@ -53,3 +53,12 @@ describe('Config defaults', () => {
     assert.deepEqual(server.args, [])
   })
 })
+
+describe('header templating', () => {
+  it('leaves a ${NAME} that names no variable exactly as written', () => {
+    const config = plugin.Config({
+      servers: [{ name: 'x', url: 'http://h/mcp', headers: { Authorization: 'Bearer ${NOT_SET_ANYWHERE}' } }],
+    })
+    assert.equal(config.servers[0].headers.Authorization, 'Bearer ${NOT_SET_ANYWHERE}')
+  })
+})

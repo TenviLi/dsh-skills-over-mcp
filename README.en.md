@@ -64,6 +64,18 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 
 **The Settings panel edits all of it and applies at once**; a change made there is kept in the cache directory and survives a restart, while the patch stays the default.
 
+> [!NOTE]
+> **Configured separately from the two shipped MCP plugins.** Those cover reading `resources` and managing server connections; a server this plugin should read skills from is named again here. The reason is concrete: their server list lives in each plugin row's `config`, and DSH gives a third-party plugin no way to enumerate another plugin's configuration — only its own row.
+>
+> The key itself can live in one place: a `headers` value supports `${NAME}`, expanded from the environment.
+>
+> ```yaml
+> headers:
+>   Authorization: 'Bearer ${MAGPIE_API_KEY}'
+> ```
+>
+> Simpler than a `!!js` template, and it keeps the secret out of the patch's own text.
+
 ### Global
 
 | Field | Default | Meaning |
@@ -92,14 +104,14 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 
 ## What it does
 
-### Discovery and loading
+### 🔍 Discovery and loading
 
 - Reads every page of `skills/list` and merges them into the catalog the harness **already** has — nothing new to learn, the model loads them with the same `skill` tool.
 - Re-reads when the server's `ttlMs` is up; the panel can re-read on demand, or load one skill at a time.
 - A listing may be partial, so **a known URI is enough to load one**, whether or not it was listed.
 - Speaks Streamable HTTP or stdio; the official MCP client SDK negotiates the era (`2026-07-28`, falling back to the handshake).
 
-### Integrity
+### 🛡 Integrity
 
 - **Every load is checked**: SHA-256 over the bytes, the byte count, and the `SKILL.md` front matter compared **field by field** with the entry. That is the host's obligation under the specification, not the server's.
 - On a mismatch it recovers the way the specification defines: `skills/get` refreshes **that one** skill, then it reads again — never a re-enumeration of the catalog.
@@ -107,30 +119,30 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 - A skill with `disable-model-invocation` stays out of the model's catalog and remains available to the user.
 - `allowed-tools` is **ignored** — the specification requires a host to ignore it for a skill that arrived over MCP; a remote server filling it in is asking for elevated access on this machine.
 
-### Files
+### 📁 Files
 
 - Verified files are written to a cache, so a body that says "read `references/FORMS.md`" resolves against something the harness's own file tools can open.
 - A file already matching is **not fetched again**; one that no longer matches is.
 - If they cannot be written, the skill is still readable and verified — only the reason is reported.
 
-### Naming and filtering
+### 🏷 Naming and filtering
 
 - Skill names get a `<server>-` prefix by default, so two servers cannot shadow each other; `rank` decides a name two of them both offer.
 - `include`/`exclude` globs filter by name, matched against both the shown and the published name; `exclude` wins.
 - A per-server `maxSkills` cap and a global `descriptionMaxChars` budget — **a catalog entry costs context whether or not it is ever used**, and these two are what control that cost.
 
-### Observability
+### 📊 Observability
 
 - **Loads, last load and refusals** per skill.
 - The panel shows each server's negotiated revision, whether it advertises the extension and `directoryRead`, and per skill its file table (with digest prefixes) and front matter.
 - Three read-only routes expose the same data to scripts: `status`, `config`, `act`.
 
-### Configuration
+### ⚙️ Configuration
 
 - **Sixteen settings**, editable in the panel, applied immediately, kept across restarts; a `Config` schema lets the harness render and validate a native form.
 - What the panel saves lives in the cache directory, with the profile's patch as the default.
 
-## Inspect it
+## 🖥 In the interface
 
 Settings → **MCP skills** shows each server's negotiated revision, whether it advertises the extension and `directoryRead`, and per skill: its file table (with digest prefixes), front matter, and use counts.
 
@@ -148,8 +160,10 @@ POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
 
 ## Limits
 
-- **Verified is not endorsed.** A digest match proves the bytes are the ones the server listed; it says nothing about whether the server or its skills deserve trust. Connect only to servers you trust.
-- **Front matter is parsed as a subset**: top-level scalars and one level of nesting. Anchors, aliases and block scalars are not interpreted, and a value the parser cannot read makes that skill **fail verification** rather than load unchecked.
+> [!WARNING]
+> **Verified is not endorsed.** A digest match proves the bytes are the ones the server listed; it says nothing about whether the server or its skills deserve trust. Connect only to servers you trust — this is not provenance.
+
+- **Front matter is parsed as a subset**- **Front matter is parsed as a subset**: top-level scalars and one level of nesting. Anchors, aliases and block scalars are not interpreted, and a value the parser cannot read makes that skill **fail verification** rather than load unchecked.
 - **No approval prompt.** The harness has no per-skill approval surface for a provider to bind a digest to, so verification runs on every load instead of once at approval time.
 - **A generated skill cannot be verified** unless `allowDynamic` allows it.
 - **`directoryRead` is detected, not exercised** — the materialized copy already lets the model list a directory with ordinary file tools.

@@ -387,11 +387,28 @@ function readPatterns(raw) {
  * @param {unknown} raw - what the configuration supplied.
  * @returns {Record<string, string>} the headers, empty when none were given.
  */
+/**
+ * Read a `headers` map, expanding `${NAME}` from the environment.
+ *
+ * A key has to reach this plugin somehow, and the patch is where a deployment
+ * already keeps it. Letting the value name an environment variable means the
+ * secret is written once rather than once per plugin that talks to the same
+ * server — the same shape a shell or a compose file uses, and no secret in the
+ * patch's own text.
+ *
+ * @param {unknown} raw - what the configuration supplied.
+ * @returns {Record<string, string>} the headers, empty when none were given.
+ */
 function readHeaders(raw) {
   if (raw === null || typeof raw !== 'object') return {}
   /** @type {Record<string, string>} */
   const out = {}
-  for (const [key, value] of Object.entries(raw)) out[key] = String(value)
+  for (const [key, value] of Object.entries(raw)) {
+    out[key] = String(value).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (whole, name) => {
+      const found = process.env[name]
+      return found === undefined ? whole : found
+    })
+  }
   return out
 }
 
