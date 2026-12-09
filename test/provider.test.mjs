@@ -113,6 +113,8 @@ async function fakeServer(options = {}) {
  */
 async function activate(config) {
   let provider
+  /** @type {Array<() => void>} */
+  const disposers = []
   const ctx = {
     skills: {
       registerProvider: (create) => {
@@ -120,14 +122,18 @@ async function activate(config) {
         return () => {}
       },
     },
-    effect: (fn) => fn(),
+    effect: (fn) => {
+      const disposer = fn()
+      if (typeof disposer === 'function') disposers.push(disposer)
+      return disposer
+    },
     inject: () => () => {},
     logger: undefined,
   }
   const m = await import('../index.js')
   // apply is async: it reads whatever the panel saved before it registers.
   await m.apply(ctx, config)
-  return { provider, config }
+  return { provider, config, dispose: () => disposers.forEach((fn) => fn()) }
 }
 
 /** @param {string} url @param {Record<string, unknown>} [extra] */

@@ -68,6 +68,14 @@ window.__ModuleLoader__.load({
         pullAll: '预取文件',
         pulling: '预取中…',
         pullHint: '把技能抓到缓存里，首次使用时不用再等网络',
+        budget: '目录占用',
+        budgetUnused: '从未加载',
+        budgetChanged: '内容变了',
+        tokensHint: '这条描述在每次请求里都占的 token（估算：中文约 1 字 1 token，英文约 4 字符 1 token）',
+        changed: '变了',
+        changedAt: '内容变更于',
+        exclude: '排除',
+        excludeHint: '把它加进这个服务器的 exclude，目录里不再出现；随时可以在配置里删掉',
         cacheTitle: '缓存',
         cacheHint: '已经物化到磁盘的技能文件。删掉不影响目录，下次加载会重新取。',
         cacheEmpty: '还没有物化的技能。',
@@ -209,7 +217,8 @@ window.__ModuleLoader__.load({
     }
 
     function SkillRow(props) {
-      const { skill, onTest, busy, result } = props
+      const { skill, onTest, busy, result, t, onExclude } = props
+      const tt = t ?? ((key) => EN[key] ?? key)
       const [open, setOpen] = React.useState(false)
       const uses = skill.uses
       return h(
@@ -221,7 +230,7 @@ window.__ModuleLoader__.load({
             onClick: () => setOpen((v) => !v),
             style: {
               display: 'grid',
-              gridTemplateColumns: '1fr 46px 62px 92px 64px',
+              gridTemplateColumns: '1fr 46px 62px 54px 60px 66px',
               gap: 8,
               fontSize: 12,
               cursor: 'pointer',
@@ -232,14 +241,17 @@ window.__ModuleLoader__.load({
             'span',
             { style: { minWidth: 0, display: 'flex', gap: 6, alignItems: 'baseline' } },
             h('span', { style: { fontFamily: MONO } }, (open ? '▾ ' : '▸ ') + skill.name),
+            // A skill whose bytes moved since the last listing is worth saying
+            // out loud: the behaviour the model gets is not the one it had.
+            skill.changed === undefined ? null : h('span', { style: { color: '#d29922', fontSize: 11 } }, '● ' + tt('changed')),
             skill.declared !== undefined && skill.declared !== skill.name ? h(Muted, null, '← ' + skill.declared) : null,
           ),
           h('span', null, String(skill.files)),
           h('span', null, fmtBytes(skill.bytes)),
           h(
             'span',
-            { title: skill.uri },
-            skill.integrity === 'sha256 manifest' ? '✓ sha256' : '⚠ generated',
+            { title: tt('tokensHint') },
+            h(Muted, null, skill.tokens === undefined ? '–' : String(skill.tokens)),
           ),
           h(Muted, null, uses === undefined ? '–' : String(uses.loads)),
         ),
@@ -248,6 +260,14 @@ window.__ModuleLoader__.load({
               'div',
               { style: { padding: '6px 0 8px 14px' } },
               h('div', { style: { fontSize: 12, opacity: 0.85 } }, skill.description),
+              skill.changed === undefined
+                ? null
+                : h(
+                    'div',
+                    { style: { fontSize: 11, marginTop: 4 } },
+                    h('span', { style: { color: '#d29922' } }, `● ${tt('changedAt')} ${when(skill.changed.at)}`),
+                    h(Muted, null, ` · ${skill.changed.previous.slice(0, 12)}… → ${skill.changed.current.slice(0, 12)}…`),
+                  ),
               h(
                 'div',
                 { style: { fontSize: 11, marginTop: 4 } },
@@ -310,7 +330,7 @@ window.__ModuleLoader__.load({
     }
 
     function ServerCard(props) {
-      const { server, onTest, busyName, results } = props
+      const { server, onTest, busyName, results, exclude } = props
       const state = !server.enabled ? 'off' : server.error !== undefined ? 'bad' : server.connected ? 'ok' : 'idle'
       const glyph = state === 'ok' ? '●' : state === 'bad' ? '✕' : state === 'off' ? '○' : '…'
       const lat = server.latency
@@ -365,7 +385,7 @@ window.__ModuleLoader__.load({
                 {
                   style: {
                     display: 'grid',
-                    gridTemplateColumns: '1fr 46px 62px 92px 64px',
+                    gridTemplateColumns: '1fr 46px 62px 54px 60px 66px',
                     gap: 8,
                     fontSize: 11,
                     opacity: 0.55,
@@ -382,6 +402,8 @@ window.__ModuleLoader__.load({
                 h(SkillRow, {
                   key: s.uri ?? s.name,
                   skill: s,
+                  t,
+                  onExclude: (name) => void exclude(name),
                   busy: busyName === s.name,
                   result: results[s.name],
                   onTest,
@@ -1100,6 +1122,20 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
+      const exclude = React.useCallback(async (name) => {
+        try {
+          const response = await fetch(ACT_PATH, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'exclude', name }),
+          })
+          const answer = await response.json().catch(() => ({}))
+          if (answer.status !== undefined) setState((prev) => ({ ...prev, data: answer.status, config: answer.config ?? prev.config }))
+        } finally {
+          void load()
+        }
+      }, [load])
+
       const probe = React.useCallback(async (name) => {
         setProbing(name)
         try {
@@ -1200,6 +1236,7 @@ window.__ModuleLoader__.load({
                   onTest: (name) => void act('verify', name),
                   onProbe: (name) => void probe(name),
                   onPull: (name) => void pull(name),
+                  exclude,
                   pulling,
                   probing,
                   busyName,

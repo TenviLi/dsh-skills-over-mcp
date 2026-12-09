@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0
+
+- **The catalog's cost is visible.** A skill's description is prompt text carried on every request whether or not the model ever uses that skill; nothing showed what that added up to. The header now reports the whole catalog's token estimate, how many skills were never loaded, and how many changed, and each row carries its own cost. The estimate admits what it is: CJK near one token per character, Latin near one per four.
+- **One-click exclude** for a skill that is never used or expensive — the pattern is written into that server's `exclude` and applied immediately, and deleting the pattern brings the skill back.
+- **Content-change detection.** The digest signature of each skill is remembered, so a server rewriting one shows as `● changed` with both digests and lands in the audit log. Before this the only way to learn was a verification failure at the moment of use. The baseline is in memory, so a restart rebuilds it instead of reporting every skill as changed.
+- **stdio is tested**, which it was not. Every other test spoke Streamable HTTP, so `command` was a claim with nothing behind it. A fixture child process now covers spawning, line-delimited JSON framing, listing, loading and materialization, and a missing binary that must fail rather than hang.
+- **Connections close on unload.** The stdio test is what exposed this: the plugin never closed its servers, so a reload left child processes and sockets behind and a second activation opened a second one. `ctx.effect` now registers the disposal.
+- Fixed: excluding a skill blanked the catalog until a manual refresh, because the reconfigure that applies the pattern drops the catalog.
+
 ## 1.4.0
 
 - **A render error can no longer blank the settings page.** The panel is wrapped in an error boundary: a plugin that throws while rendering used to take the whole page down, leaving white and nothing to report. It now shows the message with a retry, and the rest of Settings keeps working.

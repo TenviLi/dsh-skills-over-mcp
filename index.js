@@ -181,6 +181,10 @@ export async function apply(ctx, config) {
                 ? 'probe'
                 : body?.action === 'pull'
                   ? 'pull'
+                  : body?.action === 'exclude'
+                    ? 'exclude'
+                    : body?.action === 'acknowledge'
+                      ? 'acknowledge'
                   : uri !== undefined
                     ? 'load-uri'
                     : 'verify'
@@ -189,6 +193,53 @@ export async function apply(ctx, config) {
             pool.invalidate?.()
             await listSkills(pool, pool.settings, {}).catch(() => undefined)
             send(res, 200, { ok: true, status: buildStatus(pool) })
+            return
+          }
+          if (action === 'exclude') {
+            // Make an unused skill stop costing context, without leaving the
+            // panel: the pattern goes into that server's `exclude` and the
+            // config is saved the same way a form submission would be.
+            const target = String(body?.name ?? '')
+            if (target === '') {
+              send(res, 400, { ok: false, error: 'a name is needed' })
+              return
+            }
+            const candidate = pool.catalog.find((c) => c.name === target)
+            const serverName = candidate?.locator?.server ?? String(body?.server ?? '')
+            const row = pool.servers.get(serverName)
+            if (row === undefined) {
+              send(res, 404, { ok: false, error: `no server called ${serverName}` })
+              return
+            }
+            const raw = pool.raw ?? {}
+            const rows = Array.isArray(raw.servers) ? raw.servers.map((r) => ({ ...r })) : []
+            const mine = rows.find((r) => r.name === serverName)
+            if (mine === undefined) {
+              send(res, 404, { ok: false, error: `${serverName} is not written in this row's config` })
+              return
+            }
+            const pattern = candidate === undefined ? target : candidate.declared ?? target
+            const patterns = Array.isArray(mine.exclude) ? [...mine.exclude] : []
+            if (!patterns.includes(pattern)) patterns.push(pattern)
+            mine.exclude = patterns
+            const nextRaw = { ...raw, servers: rows }
+            await saveOverride(pool.settings.cacheDir, nextRaw)
+            await reconfigure(pool, readConfig(nextRaw), nextRaw)
+            // reconfigure drops the catalog; without this the panel would show
+            // an empty list right after the exclusion that emptied it.
+            await listSkills(pool, pool.settings, {}).catch(() => undefined)
+            send(res, 200, {
+              ok: true,
+              excluded: pattern,
+              config: pool.raw,
+              status: buildStatus(pool),
+            })
+            return
+          }
+          if (action === 'acknowledge') {
+            const target = String(body?.name ?? '')
+            const had = pool.changes.delete(target)
+            send(res, had ? 200 : 404, had ? { ok: true, status: buildStatus(pool) } : { ok: false, error: `nothing changed for ${target}` })
             return
           }
           if (action === 'pull') {
@@ -380,6 +431,11 @@ export async function apply(ctx, config) {
         })
       },
     }), `dsh-skills-over-mcp: GET ${LOG_PATH}`)
+  })
+  // Closing on unload is not bookkeeping: a stdio server is a child process,
+  // and a plugin that forgets one leaves it running after the plugin is gone.
+  ctx.effect(() => () => {
+    void pool.closeAll()
   })
   ctx.effect(() =>
     ctx.skills.registerProvider((control) => {
@@ -611,6 +667,21 @@ class ServerPool {
      * @type {Map<string, number>}
      */
     this.trusted = new Map()
+    /**
+     * The content signature each skill carried when it was last listed.
+     *
+     * A server may change a skill without saying so; the only way to notice is
+     * to remember what its bytes hashed to last time. Kept in memory, so a
+     * restart re-establishes the baseline rather than reporting every skill as
+     * changed.
+     * @type {Map<string, string>}
+     */
+    this.seen = new Map()
+    /**
+     * Skills whose content moved since the last listing, keyed by shown name.
+     * @type {Map<string, {at: string, previous: string, current: string}>}
+     */
+    this.changes = new Map()
     /** @type {(() => void) | undefined} */
     this.invalidate = undefined
     /** @type {NodeJS.Timeout | undefined} */
@@ -650,6 +721,22 @@ class ServerPool {
       if (this.timer !== undefined) clearTimeout(this.timer)
       this.timer = undefined
     }, { once: true })
+  }
+
+  /**
+   * Close every connection and stop the refresh timer.
+   *
+   * Without this a plugin reload leaves child processes and sockets behind: a
+   * stdio server keeps running, and the next activation opens a second one.
+   * The harness disposes the effect on unload; a test disposes it too.
+   *
+   * @returns {Promise<void>} resolves once every server has been asked to close.
+   */
+  async closeAll() {
+    if (this.timer !== undefined) clearTimeout(this.timer)
+    this.timer = undefined
+    for (const server of this.servers.values()) await server.close().catch(() => {})
+    this.servers.clear()
   }
 
   /**
@@ -804,6 +891,34 @@ async function listSkills(pool, settings, options) {
     }
   }
   pool.schedule(shortestTtl)
+  // Notice what moved. Comparing signatures costs nothing next to the listing
+  // that just happened, and it is the only way a user learns that a server
+  // rewrote a skill they rely on.
+  for (const candidate of candidates) {
+    const entry = candidate.locator?.entry
+    if (entry === undefined) continue
+    const signature = signatureOf(entry)
+    if (signature === '') continue
+    const previous = pool.seen.get(candidate.name)
+    if (previous !== undefined && previous !== signature) {
+      const at = new Date().toISOString()
+      pool.changes.set(candidate.name, { at, previous: previous.slice(0, 40), current: signature.slice(0, 40) })
+      pool.note(candidate.locator.server, {
+        kind: 'verify',
+        level: 'warn',
+        ok: false,
+        detail: `${candidate.name}: its files changed since the last listing`,
+      })
+    }
+    pool.seen.set(candidate.name, signature)
+  }
+  // A skill that disappeared is no longer something to warn about.
+  for (const name of [...pool.seen.keys()]) {
+    if (!candidates.some((c) => c.name === name)) {
+      pool.seen.delete(name)
+      pool.changes.delete(name)
+    }
+  }
   // A state file the user, a support thread, or a future settings page can
   // read: the catalog is otherwise invisible between the plugin and the model.
   pool.catalog = candidates
@@ -1209,6 +1324,8 @@ function buildStatus(pool) {
       uri: entry.uri,
       description: c.description,
       integrity: resources === 'dynamic' ? 'generated, unverifiable' : 'sha256 manifest',
+      tokens: c.tokens ?? estimateTokens(c.description ?? ''),
+      ...(pool.changes.has(c.name) ? { changed: pool.changes.get(c.name) } : {}),
       files,
       bytes,
       frontmatter: entry.frontmatter ?? {},
@@ -1260,6 +1377,16 @@ function buildStatus(pool) {
       refusals: [...pool.uses.values()].reduce((n, u) => n + u.refusals, 0),
       files: servers.reduce((n, s) => n + s.skills.reduce((m, k) => m + k.files, 0), 0),
       bytes: servers.reduce((n, s) => n + s.skills.reduce((m, k) => m + k.bytes, 0), 0),
+    },
+    // What the catalog costs the model, which is the number a user can act on:
+    // every description here is carried on every request.
+    catalogBudget: {
+      tokens: servers.reduce((n, s) => n + s.skills.reduce((m, k) => m + (k.tokens ?? 0), 0), 0),
+      unused: servers.reduce(
+        (n, s) => n + s.skills.filter((k) => (pool.uses.get(k.name)?.loads ?? 0) === 0).length,
+        0,
+      ),
+      changed: pool.changes.size,
     },
     // What the log holds, so the panel can show it without a second request.
     audit: { ...pool.audit.size, enabled: pool.auditEnabled !== false },
@@ -1350,6 +1477,48 @@ async function materialize(pool, server, entry, shown, signal) {
  * @param {{namespace: boolean}} settings - the resolved settings.
  * @returns {any | undefined} the candidate, or undefined when the entry cannot be a skill.
  */
+/**
+ * Estimate how many tokens a description costs the model.
+ *
+ * A real tokenizer is not reachable from here, and would be the wrong
+ * dependency for a display value. The estimate admits what it is: CJK text runs
+ * close to one token per character, Latin text close to one per four.
+ *
+ * @param {string} text - the text to measure.
+ * @returns {number} an estimate, rounded up.
+ */
+export function estimateTokens(text) {
+  if (typeof text !== 'string' || text === '') return 0
+  let wide = 0
+  let narrow = 0
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0
+    const isWide =
+      (code >= 0x2e80 && code <= 0x9fff) ||
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xff00 && code <= 0xff60)
+    if (isWide) wide += 1
+    else narrow += 1
+  }
+  return wide + Math.ceil(narrow / 4)
+}
+
+/**
+ * A value that changes exactly when a skill's content does.
+ *
+ * The digests of every file in the manifest, in order. Two listings that agree
+ * on this describe the same bytes, so a difference here is a change to the
+ * skill rather than to its metadata.
+ *
+ * @param {SkillEntry} entry - the catalog entry.
+ * @returns {string} a signature, or an empty string for a generated skill.
+ */
+export function signatureOf(entry) {
+  if (entry.resources === 'dynamic') return ''
+  return entry.resources.map((r) => String(r.digest ?? '')).join('|')
+}
+
 function candidateOf(serverName, server, entry, settings) {
   // A local ceiling below the extension's 16 MiB, for a deployment that would
   // rather not hand the cache a very large file.
@@ -1378,6 +1547,8 @@ function candidateOf(serverName, server, entry, settings) {
   return {
     name,
     description,
+    tokens: estimateTokens(description),
+    tokens: estimateTokens(description),
     invocation: { modelInvocable: !noModel, userInvocable: true },
     source: 'custom',
     provider: PROVIDER,

@@ -139,6 +139,9 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 - **An audit log** of every JSON-RPC call: which revision `server/discover` negotiated, how many skills and files `skills/list` returned, which URI `resources/read` fetched and how large it was, whether verification passed or was refused, how many files were written — each with its duration.
 - A ring buffer (500 by default), optionally mirrored to JSONL, one object per line, which `jq` and any log shipper already read.
 - **A key is recorded by name, never by value**: a gateway key in a request header never reaches the log, and payloads are off by default — when on, fields such as `authorization`, `token`, `api-key` and `cookie` are replaced first.
+- **What the catalog costs is visible**: the header shows the whole catalog's token estimate, how many skills were never loaded, and how many changed. Each row carries its own cost and load count.
+- **One-click exclude** for a skill that is never used or expensive: the pattern goes into that server's `exclude` and the skill leaves the catalog at once; delete the pattern to bring it back.
+- **Content-change detection**: the digest signature of each skill is remembered, so a server rewriting one shows as `● changed` with the previous and current digest, and is written to the audit log. The baseline is in memory, so a restart rebuilds it rather than reporting everything as changed.
 - **Pull**: fetch every skill of a server (or of all of them) into the cache, checked, so a first real use does not wait on the network.
 - **The cache, listed**: what has been materialized, with its file count, size and write time, removable one at a time or wholesale — removing one leaves the catalog alone, and the next load fetches it again.
 - **A connectivity probe**: one click times reaching each server and a `skills/list` round trip, kept on its card, with the last twenty samples. A catalog says what a server published; a probe says whether it is healthy **now**.
@@ -216,6 +219,8 @@ What the suite protects is the path that decides whether a skill loads:
 | `config.test.mjs` | The `Config` defaults — what a fresh install runs on |
 | `audit.test.mjs` | The ring's bound, redaction, the JSONL mirror, a write failure reported once |
 | `routes.test.mjs` | The three documented routes, including that config reads back as written |
+| `stdio.test.mjs` | **A real child process** over stdio: connect, list, load and materialize, and a missing binary that fails without hanging |
+| `hygiene.test.mjs` | The token estimate, the digest signature, a rewrite being recorded |
 | `provider.test.mjs` | **An in-process fake MCP server** through discovery, verification and materialization; a path that leaves the skill folder, tampered bytes, and the conformance suite's `no-prefetch` rule |
 
 The fake server in `provider.test.mjs` answers only the extension's methods, and exists to prove the two things that must not go wrong: a file the manifest names outside the skill is **not written**, and a skill whose bytes no longer match its digest is **not loaded**.
