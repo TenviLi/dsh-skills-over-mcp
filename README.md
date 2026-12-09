@@ -6,13 +6,7 @@
 
 服务器会发布一份技能清单：每个技能带 `SKILL.md` 的前置元数据，以及每个文件的 `{uri, digest, size}`。这个插件注册一个技能提供者去读它——于是那些技能和磁盘上的技能并排出现、用同样的方式加载，而字节留在服务器上，每次加载都按服务器列出的 SHA-256 校验。
 
-```
-服务器 skills/list ──┐
-                     ├─▶ 校验（sha256 + size + frontmatter）
-resources/read ──────┘        │
-                              ├─▶ harness 技能目录（模型用同一个 skill 工具加载）
-                              └─▶ 缓存（正文引用 references/… 时可读）
-```
+![服务器的技能如何进入 harness](assets/how-it-works.zh.svg)
 
 ## 为什么需要它
 
@@ -27,18 +21,19 @@ Skills 扩展就是为了让 host 不必二选一：`skills/list` 给带摘要�
 
 ## 安装
 
-```bash
-dsh plugin --profile <profile> add dsh-skills-over-mcp
+harness 里 **插件 → 添加插件**，填入包名：
+
+```
+dsh-skills-over-mcp
 ```
 
-从本地目录安装（开发时）：
+或者选本地目录（源码在手上时）。本地目录方式要先装一次依赖，因为它是一个 link 而不是拷贝：
 
 ```bash
-npm install        # 先装一次 SDK 依赖
-# 然后 插件 → 添加插件 → 选这个目录
+npm install
 ```
 
-重启 harness。设置里会出现 **MCP 技能** 一节，侧边栏也有入口。
+安装后重启 harness。设置里会出现 **MCP 技能** 一节，侧边栏也有入口。
 
 ## 配置
 

@@ -282,6 +282,8 @@ export const Config = Schema.object({
       include: Schema.array(Schema.string()).description('Name patterns to keep; empty means every skill.'),
       exclude: Schema.array(Schema.string()).description('Name patterns to drop. Wins over `include`.'),
       maxSkills: Schema.natural().default(100).description('How many of this server’s skills the catalog may carry.'),
+      rank: Schema.natural().default(600).description('Precedence against other sources: a lower rank wins a name two sources both offer.'),
+      maxFileBytes: Schema.natural().default(0).description('Skip a skill with a file larger than this; 0 leaves the extension’s own 16 MiB ceiling.'),
       timeoutMs: Schema.natural().default(30_000).description('How long one request may take, in milliseconds.'),
     }),
   ).default([]).description('One entry per MCP server that publishes skills with the Skills extension.'),
@@ -341,6 +343,8 @@ function readConfig(config) {
       include: readPatterns(entry?.include),
       exclude: readPatterns(entry?.exclude),
       maxSkills: Number.isInteger(entry?.maxSkills) && entry.maxSkills >= 0 ? Number(entry.maxSkills) : DEFAULT_MAX_SKILLS,
+      rank: Number.isInteger(entry?.rank) && entry.rank >= 0 ? Number(entry.rank) : MCP_SKILL_RANK,
+      maxFileBytes: Number.isInteger(entry?.maxFileBytes) && entry.maxFileBytes > 0 ? Number(entry.maxFileBytes) : 0,
     }
   })
   return {
@@ -408,6 +412,7 @@ class ServerPool {
       // exclude, maxSkills) are not its business, so they travel beside it
       // rather than on it.
       server.conf = entry
+      server.ctx = ctx
       this.servers.set(entry.name, server)
     }
     /** @type {Map<string, {entry: SkillEntry, at: number}>} */
@@ -722,12 +727,14 @@ async function reconfigure(pool, next, raw) {
     const existing = kept.get(entry.name)
     if (existing !== undefined && existing.url === entry.url && existing.command === entry.command) {
       existing.conf = entry
+      existing.ctx = pool.ctx
       servers.set(entry.name, existing)
       continue
     }
     await existing?.close().catch(() => {})
     const server = new SkillsServer(entry)
     server.conf = entry
+    server.ctx = pool.ctx
     servers.set(entry.name, server)
   }
   for (const [name, server] of kept) if (!servers.has(name)) await server.close().catch(() => {})
@@ -911,6 +918,13 @@ async function materialize(pool, server, entry, shown, signal) {
  * @returns {any | undefined} the candidate, or undefined when the entry cannot be a skill.
  */
 function candidateOf(serverName, server, entry, settings) {
+  // A local ceiling below the extension's 16 MiB, for a deployment that would
+  // rather not hand the cache a very large file.
+  const cap = server.conf?.maxFileBytes ?? 0
+  if (cap > 0 && entry.resources !== 'dynamic' && entry.resources.some((r) => Number(r.size) > cap)) {
+    warn(server.ctx, `${serverName}/${entry.frontmatter?.name}: a file is larger than maxFileBytes ${cap}`)
+    return undefined
+  }
   const front = entry.frontmatter
   const declared = typeof front.name === 'string' ? front.name : ''
   const full = typeof front.description === 'string' ? front.description.trim() : ''
@@ -934,7 +948,7 @@ function candidateOf(serverName, server, entry, settings) {
     invocation: { modelInvocable: !noModel, userInvocable: true },
     source: 'custom',
     provider: PROVIDER,
-    rank: MCP_SKILL_RANK,
+    rank: server.conf?.rank ?? MCP_SKILL_RANK,
     locator: { server: serverName, entry: { uri: entry.uri, frontmatter: front, resources: entry.resources } },
     // The skill's files live on the server, not on this machine: a relative
     // reference in the body resolves against the `skill://` tree there.

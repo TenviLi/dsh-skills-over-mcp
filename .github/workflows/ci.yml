@@ -48,6 +48,17 @@ jobs:
             console.log('config schema ok')
           "
 
+      - name: The Client module id matches the package name
+        run: |
+          node --input-type=module -e "
+            import { readFileSync } from 'node:fs'
+            const name = JSON.parse(readFileSync('package.json', 'utf8')).name
+            const id = readFileSync('client.js', 'utf8').match(/__ModuleLoader__\\.load\\(\\{\\s*id:\\s*'([^']+)'/)?.[1]
+            if (id === undefined) throw new Error('client.js does not register a module')
+            if (id !== name) throw new Error(\`client module id \${id} is not the package name \${name}; the module would not load\`)
+            console.log('client id ok:', id)
+          "
+
       - name: Package contents
         run: |
           npm pack --dry-run 2>&1 | tee /tmp/pack.txt

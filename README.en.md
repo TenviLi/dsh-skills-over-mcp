@@ -6,13 +6,7 @@ Serve an MCP server's [Skills-extension (SEP-2640)](https://modelcontextprotocol
 
 A server publishes a catalog: one entry per skill with its `SKILL.md` front matter, and a `{uri, digest, size}` triple for every file. This plugin registers a skill provider that reads it — so those skills appear beside the ones on disk and load the same way, with the bytes staying on the server, and every load checked against the SHA-256 the server listed.
 
-```
-server skills/list ──┐
-                     ├─▶ verify (sha256 + size + frontmatter)
-resources/read ──────┘        │
-                              ├─▶ harness skill catalog (loaded by the same `skill` tool)
-                              └─▶ cache (so a body can read references/…)
-```
+![How a server's skill reaches the harness](assets/how-it-works.svg)
 
 ## Why
 
@@ -27,15 +21,16 @@ The extension exists so a host does not have to choose: `skills/list` gives a ma
 
 ## Install
 
-```bash
-dsh plugin --profile <profile> add dsh-skills-over-mcp
+In the harness, **Plugins → Add plugin**, and give the package name:
+
+```
+dsh-skills-over-mcp
 ```
 
-From a local checkout:
+Or pick a local directory, when you have the source. That form needs its dependencies installed once, because the directory is linked rather than copied:
 
 ```bash
-npm install        # the SDK dependencies, once
-# then Plugins → Add plugin → this directory
+npm install
 ```
 
 Restart the harness. Settings gains an **MCP skills** section with a sidebar entry.
