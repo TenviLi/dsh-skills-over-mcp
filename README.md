@@ -1,33 +1,48 @@
 # dsh-skills-over-mcp
 
-Serve an MCP server's [Skills-extension (SEP-2640)](https://modelcontextprotocol.io/extensions/skills/overview) skills in [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)'s own skill catalog.
+[English](README.en.md) · **简体中文**
 
-A server that speaks the extension publishes a catalog: one entry per skill with its `SKILL.md` front matter, and a `{uri, digest, size}` triple for every file. This plugin registers a skill provider that reads it, so those skills appear beside the ones on disk and load the same way — with the bytes staying on the server, and every load checked against the SHA-256 the server listed.
+把 MCP 服务器通过 [Skills 扩展（SEP-2640）](https://modelcontextprotocol.io/extensions/skills/overview) 发布的技能，接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 自己的技能目录。
 
-## Why
+服务器会发布一份技能清单：每个技能带 `SKILL.md` 的前置元数据，以及每个文件的 `{uri, digest, size}`。这个插件注册一个技能提供者去读它——于是那些技能和磁盘上的技能并排出现、用同样的方式加载，而字节留在服务器上，每次加载都按服务器列出的 SHA-256 校验。
 
-The harness already reads `resources` through the official MCP plugins, and manages MCP servers. Neither turns a server's *skills* into skills the model can use. Without this, a host has two poor options: fetch a `SKILL.md` as text it cannot verify, or copy files to disk that drift the moment the server changes.
+```
+服务器 skills/list ──┐
+                     ├─▶ 校验（sha256 + size + frontmatter）
+resources/read ──────┘        │
+                              ├─▶ harness 技能目录（模型用同一个 skill 工具加载）
+                              └─▶ 缓存（正文引用 references/… 时可读）
+```
 
-The extension exists so a host does not have to choose. `skills/list` gives a manifest with a digest per file, so an approval can bind to exact bytes; `skills/get` refreshes one skill without re-enumerating; `resources/read` fetches a file when a skill is used.
+## 为什么需要它
 
-## Install
+harness 已经有两个 MCP 相关插件：**MCP 资源访问**（读 `resources`）和 **MCP 服务器管理**（配服务器、报连接状态）。它们都不碰"技能"这个概念。
+
+没有这个插件，host 只有两个都不好的选择：
+
+- 把 `SKILL.md` 当文本取回来——**没法校验**，用户批准的是一段文本，之后服务器改了内容，那份批准会被静默沿用；
+- 把文件拷到磁盘——**上游一改就漂移**，必须有 cron 或 hook 定时同步，而且磁盘上的副本已经不是 Library 里那个技能。
+
+Skills 扩展就是为了让 host 不必二选一：`skills/list` 给带摘要的清单，审批可以绑定到确切字节；`skills/get` 只刷新一个技能、不重新枚举；`resources/read` 在要用时才取文件。
+
+## 安装
 
 ```bash
 dsh plugin --profile <profile> add dsh-skills-over-mcp
 ```
 
-Or from the local directory, if you are working on it:
+从本地目录安装（开发时）：
 
 ```bash
-npm install          # the SDK dependencies, once
-# then Plugins → Add plugin → this directory
+npm install        # 先装一次 SDK 依赖
+# 然后 插件 → 添加插件 → 选这个目录
 ```
 
-Restart the harness. A **MCP skills** section appears in Settings with a sidebar entry.
+重启 harness。设置里会出现 **MCP 技能** 一节，侧边栏也有入口。
 
-## Configure
+## 配置
 
-Add one row per server. A `url` for Streamable HTTP, or a `command` for stdio:
+每个服务器一行。走 Streamable HTTP 填 `url`，走 stdio 填 `command`：
 
 ```yaml
 - id: dsh-skills-over-mcp
@@ -40,57 +55,83 @@ Add one row per server. A `url` for Streamable HTTP, or a `command` for stdio:
           Authorization: !!js `Bearer ${process.env.MAGPIE_API_KEY ?? ''}`
 ```
 
-The Settings panel can edit all of this and applies it at once; a change there is kept in the cache directory and survives a restart, while the patch stays the default.
+**设置面板能改全部配置且立即生效**；面板里的改动存在缓存目录，重启后保留，profile 里的 patch 作为默认值。
 
-| Field | Default | Meaning |
+### 全局
+
+| 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `servers[].name` | — | Becomes the prefix of every skill name this server publishes. |
-| `servers[].url` | — | A Streamable HTTP endpoint. |
-| `servers[].command`, `args`, `env` | — | Instead of `url`: a program that speaks MCP over stdio. |
-| `servers[].headers` | — | Sent with every request, for a server that wants a key. |
-| `servers[].enabled` | `true` | `false` keeps the row and its key without reading it. |
-| `servers[].include`, `exclude` | — | Name patterns, `*` matching any run. Matched against the shown and the published name. Exclude wins. |
-| `servers[].maxSkills` | `100` | How many of this server's skills the catalog may carry. |
-| `servers[].timeoutMs` | `30000` | How long one request may take. |
-| `namespace` | `true` | Prefix skill names with the server, so two servers cannot shadow each other. |
-| `materialize` | `true` | Write a loaded skill's files under the cache, so its body can reference them. |
-| `allowDynamic` | `false` | Load skills whose content is generated and therefore unverifiable. |
-| `cacheDir` | `$DSH_HOME/mcp-skill-cache` | Where those files go. |
-| `refreshMs` | `300000` | Re-read interval when a server sends no `ttlMs`. |
-| `descriptionMaxChars` | `1024` | How much of each description reaches the catalog — a context budget. |
+| `namespace` | `true` | 技能名前加服务器前缀，两个服务器不会互相遮蔽 |
+| `materialize` | `true` | 把加载过的技能文件写入缓存，正文才能引用 `references/…` |
+| `allowDynamic` | `false` | 是否加载"内容动态生成、无法校验"的技能 |
+| `cacheDir` | `$DSH_HOME/mcp-skill-cache` | 文件写到哪；没有 profile 时用临时目录 |
+| `refreshMs` | `300000` | 服务器没给 `ttlMs` 时的回读间隔 |
+| `descriptionMaxChars` | `1024` | 每个技能的描述进目录时最多留多少字符（**上下文预算**） |
 
-## What it does
+### 每个服务器
 
-- **Discovers** each server's skills and merges them into the catalog the model and the user already use. Nothing new to learn: they load through the same `skill` tool.
-- **Verifies every load** — the bytes are hashed and compared with the entry's `digest` and `size`, and the `SKILL.md`'s front matter is compared field by field with the entry's. That check is the host's, not the server's: the extension requires it of whoever loads the skill.
-- **Recovers the way the extension defines** — when a read no longer matches, it refreshes that one skill with `skills/get` and reads again, instead of re-enumerating the catalog.
-- **Materializes the files** so a body that says "read `references/FORMS.md`" resolves against real files the harness's own tools can open. Each file is checked before it is written, and one already matching is left alone.
-- **Counts uses** — loads, last load, and refusals per skill, because a catalog entry costs context whether or not the model ever uses it.
-- **Keeps `disable-model-invocation`** — such a skill stays out of the model's catalog and remains available to the user.
-- **Ignores `allowed-tools`**, as the extension requires of a host for a skill that arrived over MCP: a remote server populating it is requesting elevated access on this machine, not declaring a property of its own.
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `name` | — | 会成为该服务器所有技能名的前缀 |
+| `url` | — | Streamable HTTP 端点 |
+| `command` / `args` / `env` | — | 走 stdio 时用这三个，代替 `url` |
+| `headers` | — | 每个请求都带的头，比如网关密钥 |
+| `enabled` | `true` | 关掉时保留配置和密钥，但不读它 |
+| `include` / `exclude` | — | 名字通配模式，`*` 匹配任意字符；同时匹配显示名和发布名；`exclude` 优先 |
+| `maxSkills` | `100` | 这个服务器最多贡献多少个技能进目录 |
+| `timeoutMs` | `30000` | 单个请求的超时 |
 
-Both protocol eras work: the official MCP client SDK negotiates `2026-07-28` or falls back to the handshake, so a server on the new revision and one that predates it are both served.
+## 它做了什么
 
-## Inspect it
+- **发现**：读每个服务器的清单，合并进模型和用户已经在用的那个目录。不需要学新东西——用同一个 `skill` 工具加载。
+- **每次加载都校验**：字节做哈希，和条目的 `digest`、`size` 比对；`SKILL.md` 的前置元数据和条目**逐字段**比对。这是规范放在 host 身上的要求，不是服务器的义务。
+- **按规范的方式恢复**：读到的内容和条目对不上时，用 `skills/get` 刷新那**一个**技能再读一次——不重新枚举整个目录。
+- **物化文件**：正文说「读 `references/FORMS.md`」时，文件已经是磁盘上校验过的实体，harness 自己的文件工具就能打开。已存在且摘要匹配的不会重下。
+- **记录使用**：每个技能的加载次数、最后加载时间、被拒次数。目录条目无论用不用都占上下文，所以哪些技能在挣这份预算值得知道。
+- **尊重 `disable-model-invocation`**：这类技能不进模型的目录，仍对用户可用。
+- **忽略 `allowed-tools`**：规范要求 host 对 MCP 来源的技能忽略它——远端服务器填这个字段是在**请求本机的更高权限**，不是在声明它自己的属性。
+- **双协议时代**：官方 MCP 客户端 SDK 会协商到 `2026-07-28`，不支持时回退到握手，所以新版服务器和老版服务器都能接。
 
-Settings → **MCP skills** shows each server's negotiated revision, whether it advertises the extension and `directoryRead`, and per skill its files with digest prefixes, front matter, and use counts. Actions there re-read the catalogs, load and verify one skill, or load one by URI when a listing omitted it.
+## 看一眼
 
-Two read-only routes expose the same data to anything else:
+设置 → **MCP 技能** 会显示每个服务器协商到的协议版本、是否声明了扩展和 `directoryRead`，以及每个技能的：文件表（含摘要前 8 位）、前置元数据、使用次数。
+
+那里能做的事：重读目录、加载并校验某个技能、或**按 URI 直接加载**（列表可能只给了一部分，或根本没给）。
+
+两个只读路由把同一份数据暴露给别的东西：
 
 ```
 GET  /api/dsh-skills-over-mcp/status
 GET  /api/dsh-skills-over-mcp/config
-POST /api/dsh-skills-over-mcp/act      {"action":"refresh"} | {"action":"verify","name":"…"} | {"uri":"skill://…"}
+POST /api/dsh-skills-over-mcp/act    {"action":"refresh"}
+                                     {"action":"verify","name":"…"}
+                                     {"uri":"skill://…/SKILL.md"}
 ```
 
-## Limits
+## 限制
 
-- **A skill is verified, not endorsed.** A digest match proves the bytes are the ones the server listed; it says nothing about whether the server or its skills deserve trust. Connect only to servers you trust.
-- **Front matter is parsed as a subset** — top-level scalars and one level of nesting. Anchors, aliases and block scalars are not interpreted, and a value the parser cannot read makes that skill fail verification rather than load unchecked.
-- **No approval prompt.** The harness has no per-skill approval surface for a provider to bind a digest to, so verification runs on every load instead of once at approval time.
-- **A generated skill cannot be verified** and is declined unless `allowDynamic` says otherwise.
-- **`directoryRead` is detected, not exercised** — the materialized copy already lets the model list a directory with ordinary file tools.
+- **校验过 ≠ 可信**。摘要匹配只证明字节是服务器列出的那些，不代表服务器或它的技能值得信任。只连你信任的服务器。
+- **前置元数据按子集解析**：顶层标量和一层嵌套。锚点、别名、块标量不解释；解析不出来的值会让该技能**校验失败**，而不是放行。
+- **没有审批弹窗**。harness 没有可供 provider 绑定摘要的逐技能审批界面，所以校验发生在每次加载，而不是审批时一次。
+- **生成型技能无法校验**，除非 `allowDynamic` 允许。
+- **`directoryRead` 只做检测，未实际调用**——物化后的副本已经让模型能用普通文件工具列目录。
 
-## License
+## 开发
 
-MIT
+```bash
+npm install                # 依赖
+node test/selftest.mjs     # 自检：校验、front matter、命名、配置解析
+```
+
+结构：
+
+| 文件 | 作用 |
+| --- | --- |
+| `index.js` | 宿主半边：技能提供者、物化、状态/配置/动作路由、`Config` schema |
+| `mcp.js` | 官方 MCP 客户端封装 + SHA-256 / size / frontmatter 校验 |
+| `client.js` | 浏览器半边：设置页（审计面板 + 表单） |
+| `docs/DETAIL.md` | 插件管理器里的详情页 |
+
+## 许可
+
+[MIT](LICENSE)

@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Syntax
+        run: |
+          node --check index.js
+          node --check mcp.js
+          node --check client.js
+
+      - name: Self-test
+        run: node test/selftest.mjs
+
+      - name: The bundle loads and declares its schema
+        run: |
+          node --input-type=module -e "
+            const m = await import('./index.js')
+            if (typeof m.apply !== 'function') throw new Error('apply is missing')
+            if (m.Config === undefined) throw new Error('Config is missing')
+            const empty = m.Config({})
+            if (!Array.isArray(empty.servers)) throw new Error('servers did not default to an array')
+            const one = m.Config({ servers: [{ name: 'x', url: 'http://h/mcp' }] })
+            if (one.servers[0].maxSkills !== 100) throw new Error('maxSkills did not default')
+            console.log('config schema ok')
+          "
+
+      - name: Package contents
+        run: |
+          npm pack --dry-run 2>&1 | tee /tmp/pack.txt
+          for f in index.js mcp.js client.js cordis.patch.yml locale/en.json locale/zh.json; do
+            grep -q " $f" /tmp/pack.txt || { echo "missing from tarball: $f"; exit 1; }
+          done
