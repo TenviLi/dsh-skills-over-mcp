@@ -4,8 +4,8 @@ name: publish
 # GitHub Release, which anyone can download without a token.
 #
 # npm publishing stays a manual step: npm wants a one-time password, which a
-# runner cannot supply. If the repository carries a granular token in
-# NPM_TOKEN, the last step publishes there too.
+# runner cannot supply. If the repository carries a granular token in NPM_TOKEN,
+# the last step publishes there too — and says so plainly when there is none.
 on:
   push:
     tags: ['v*']
@@ -43,9 +43,16 @@ jobs:
           files: ${{ steps.pack.outputs.tarball }}
           generate_release_notes: true
 
+      # A secret cannot be tested in an `if` — the workflow is rejected before it
+      # runs — so the check lives in the shell, where it is also easier to read
+      # in the log.
       - name: Publish to npmjs, when a token is configured
-        if: ${{ secrets.NPM_TOKEN != '' }}
-        run: npm publish
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "no NPM_TOKEN secret: skipping npm publish"
+            exit 0
+          fi
+          npm publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         continue-on-error: true
