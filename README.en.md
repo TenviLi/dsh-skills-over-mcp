@@ -160,7 +160,17 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 
 <img src="assets/panel.png" alt="The MCP skills settings panel: totals, a server with its skill table, and the configuration form" width="880">
 
-Settings → **MCP skills**. The cards at the top are the totals; the server row carries its negotiated revision, whether it advertised the Skills extension, and `directoryRead`; the table gives each skill its file count, size, digest prefix and load count, and expanding a row shows its full front matter.
+Settings → **MCP skills**, in three pages split by **what you came to do** rather than by object:
+
+| Tab | The question it answers | What is there |
+| --- | --- | --- |
+| **Skills** | What is in the catalog, is it healthy, is it worth the context? | Catalog cost, totals, each server with its skill table, load by URI |
+| **Configure** | How does it connect, how does it behave? | Server form, behaviour toggles, advanced (cache, interval, description cap, audit), one save |
+| **Diagnostics** | Something is wrong — what happened? | The audit log, the cache inventory |
+
+A server appears on both Skills and Configure, and those are two different jobs: one is "what state is it in and what is it costing", the other is "I want to change it". Putting them on one page is what made the old layout a long scroll.
+
+On Skills: the cards at the top are the totals; the server row carries its negotiated revision, whether it advertised the Skills extension, and `directoryRead`; the table gives each skill its file count, size, digest prefix and load count, and expanding a row shows its full front matter.
 
 Three buttons, three different jobs — deliberately not one:
 

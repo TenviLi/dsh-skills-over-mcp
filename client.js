@@ -65,6 +65,9 @@ window.__ModuleLoader__.load({
         byUri: '按 URI 加载',
         byUriHint: '目录可能只列出一部分，或根本没列。知道 URI 时可以直接加载并校验。',
         load: '加载',
+        tabSkills: '技能',
+        tabConfig: '配置',
+        tabDiagnostics: '诊断',
         pullAll: '预取文件',
         pulling: '预取中…',
         pullHint: '把技能抓到缓存里，首次使用时不用再等网络',
@@ -230,7 +233,7 @@ window.__ModuleLoader__.load({
             onClick: () => setOpen((v) => !v),
             style: {
               display: 'grid',
-              gridTemplateColumns: '1fr 46px 62px 54px 60px 66px',
+              gridTemplateColumns: '1fr 46px 62px 54px 64px',
               gap: 8,
               fontSize: 12,
               cursor: 'pointer',
@@ -385,7 +388,7 @@ window.__ModuleLoader__.load({
                 {
                   style: {
                     display: 'grid',
-                    gridTemplateColumns: '1fr 46px 62px 54px 60px 66px',
+                    gridTemplateColumns: '1fr 46px 62px 54px 64px',
                     gap: 8,
                     fontSize: 11,
                     opacity: 0.55,
@@ -777,7 +780,6 @@ window.__ModuleLoader__.load({
           },
           busy ? t('saving') : t('save'),
         ),
-        h(ByUri, { t }),
       )
     }
 
@@ -1055,12 +1057,68 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /**
+     * Three pages, split by what someone came here to do.
+     *
+     * Not by object: servers appear under Skills (with their cost and state) and
+     * again under Configuration (as something to edit), because those are two
+     * different tasks and forcing them together is what made the old single page
+     * a scroll.
+     *
+     * - Skills      what is in the catalog, is it healthy, is it worth its cost
+     * - Configure   servers, behaviour, advanced — rare, and saved as one thing
+     * - Diagnostics the audit log and the cache inventory — where you go when
+     *               something is wrong
+     */
+    function TabBar(props) {
+      const { tab, onChange, t, counts } = props
+      const tabs = [
+        ['skills', t('tabSkills'), counts.skills],
+        ['config', t('tabConfig'), undefined],
+        ['diagnostics', t('tabDiagnostics'), counts.diagnostics],
+      ]
+      return h(
+        'div',
+        { role: 'tablist', style: { display: 'flex', gap: 2, borderBottom: LINE, marginBottom: 10 } },
+        tabs.map(([id, label, count]) =>
+          h(
+            'button',
+            {
+              key: id,
+              type: 'button',
+              role: 'tab',
+              'aria-selected': tab === id,
+              onClick: () => onChange(id),
+              style: {
+                display: 'flex',
+                gap: 6,
+                alignItems: 'baseline',
+                background: 'transparent',
+                border: 'none',
+                borderBottom: tab === id ? '2px solid currentColor' : '2px solid transparent',
+                marginBottom: -1,
+                color: 'inherit',
+                cursor: 'pointer',
+                padding: '5px 10px 4px',
+                fontSize: 12.5,
+                fontWeight: tab === id ? 600 : 400,
+                opacity: tab === id ? 1 : 0.62,
+              },
+            },
+            label,
+            count === undefined ? null : h(Muted, null, h('span', { style: { fontSize: 10.5 } }, String(count))),
+          ),
+        ),
+      )
+    }
+
     function Panel(props) {
       const t = props.t ?? ((key) => EN[key] ?? key)
       const [state, setState] = React.useState({ loading: true })
       const [busyName, setBusyName] = React.useState()
       const [results, setResults] = React.useState({})
       const [probing, setProbing] = React.useState()
+      const [tab, setTab] = React.useState('skills')
 
       const load = React.useCallback(async () => {
         setState((prev) => ({ ...prev, loading: true, error: undefined }))
@@ -1198,13 +1256,33 @@ window.__ModuleLoader__.load({
           ),
           h(Muted, null, h('span', { style: { fontSize: 11 } }, data === undefined ? '' : t('updated') + ' ' + when(data.updatedAt))),
         ),
-        h(
-          'p',
-          { style: { fontSize: 12, opacity: 0.72, margin: '0 0 8px' } },
-          t('intro'),
-        ),
-        state.error === undefined ? null : h('p', { style: { fontSize: 12 } }, 'Could not read the status: ' + state.error),
-        totals === undefined
+        h(TabBar, {
+          tab,
+          onChange: setTab,
+          t,
+          counts: {
+            skills: totals === undefined ? undefined : totals.skills,
+            diagnostics: data?.audit === undefined ? undefined : data.audit.held,
+          },
+        }),
+        state.error === undefined
+          ? null
+          : h('p', { style: { fontSize: 12 } }, 'Could not read the status: ' + state.error),
+        tab !== 'skills'
+          ? null
+          : h('p', { style: { fontSize: 12, opacity: 0.72, margin: '0 0 8px' } }, t('intro')),
+        tab !== 'skills' || data?.catalogBudget === undefined
+          ? null
+          : h(
+              'div',
+              { style: { ...BOX, marginBottom: 8, display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 11.5 } },
+              h('span', null, `${t('budget')}: `, h('strong', null, `~${data.catalogBudget.tokens}`), h(Muted, null, ' tokens')),
+              h(Muted, null, `${t('budgetUnused')} ${data.catalogBudget.unused}`),
+              data.catalogBudget.changed === 0
+                ? null
+                : h('span', { style: { color: '#d29922' } }, `${t('budgetChanged')} ${data.catalogBudget.changed}`),
+            ),
+        tab !== 'skills' || totals === undefined
           ? null
           : h(
               'div',
@@ -1216,7 +1294,7 @@ window.__ModuleLoader__.load({
               h(Stat, { value: totals.loads ?? 0, label: t('loads') }),
               h(Stat, { value: totals.refusals ?? 0, label: t('refused') }),
             ),
-        data === undefined
+        tab !== 'skills' || data === undefined
           ? null
           : data.servers.length === 0
             ? h(
@@ -1244,9 +1322,14 @@ window.__ModuleLoader__.load({
                   t,
                 }),
               ),
-        state.config === undefined ? null : h(ConfigEditor, { config: state.config, onSaved: () => void load(), t }),
-        h(CacheSection, { t, onChanged: () => void load() }),
-        h(LogSection, { t }),
+        tab !== 'config'
+          ? null
+          : state.config === undefined
+            ? h('div', { style: { ...BOX, fontSize: 12 } }, h(Muted, null, t('loading')))
+            : h(ConfigEditor, { config: state.config, onSaved: () => void load(), t }),
+        tab === 'diagnostics' ? h(LogSection, { t }) : null,
+        tab === 'diagnostics' ? h(CacheSection, { t, onChanged: () => void load() }) : null,
+        tab === 'skills' ? h(ByUri, { t }) : null,
         data === undefined
           ? null
           : h(

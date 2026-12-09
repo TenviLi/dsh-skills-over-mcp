@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0
+
+- **The settings section is three pages, split by intent.** Everything used to be one scroll: totals, server cards, the server form, behaviour toggles, advanced settings, the cache inventory and the audit log. The tabs are **Skills** (what is in the catalog, is it healthy, what does it cost — plus loading one by URI), **Configure** (servers, behaviour, advanced; one save), and **Diagnostics** (the audit log and the cache inventory). A server appears on both Skills and Configure on purpose: "what state is it in" and "I want to change it" are different jobs.
+- **The catalog cost bar is rendered.** The status route has carried `catalogBudget` since 1.5.0 and the panel never showed it — the token estimate, the never-loaded count and the changed count were computed, translated, and dropped.
+- The skill table's column grid had six tracks for five columns; the header and the row now agree.
+
 ## 1.6.0
 
 Performance, measured first. A baseline with 100 skills: `list()` took 10ms and
