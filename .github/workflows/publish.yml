@@ -1,0 +1,62 @@
+name: publish
+
+# A tag is the release. `npm publish` to npmjs stays manual, because it needs
+# an OTP; this workflow covers what a machine can do without a human: run the
+# tests, attach the tarball to a GitHub Release, and mirror the package to
+# GitHub Packages so the repository's Packages tab carries it.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: https://npm.pkg.github.com
+          scope: '@tenvili'
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Test
+        run: npm test
+
+      - name: Pack
+        id: pack
+        run: |
+          npm pack
+          echo "tarball=$(ls *.tgz | head -1)" >> "$GITHUB_OUTPUT"
+
+      - name: Attach the tarball to a release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.pack.outputs.tarball }}
+          generate_release_notes: true
+
+      # The scope rewrite lives in the script: GitHub Packages takes only
+      # lowercase scoped names, and a renamed package must also register its
+      # browser half under the new id or the harness will not find it.
+      - name: Mirror to GitHub Packages
+        run: node scripts/publish-gh-package.mjs
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # npm needs a one-time password, so this only runs when the repository
+      # carries a granular token in NPM_TOKEN.
+      - name: Publish to npmjs, when a token is configured
+        if: ${{ secrets.NPM_TOKEN != '' }}
+        run: npm publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        continue-on-error: true
