@@ -183,6 +183,22 @@ Layout:
 | `docs/DETAIL.md` | The detail page shown in Plugin Manager |
 | `test/*.test.mjs` | `node --test` cases, including the in-process fake server |
 
+## Contributing
+
+A useful report is rarer than a polished patch. If you have something to say:
+
+- **A skill did not appear** — look at that server's card in the settings page first: the negotiated revision, whether the extension was advertised, and the error text are all there. Paste that; it locates far more than "it does not work".
+- **A server behaves off-spec** — include its `server/discover` and `skills/list` replies (redacted). The specification's edge cases are where this plugin is most likely to be wrong, and an instance beats a description.
+- **Changing code** — run `npm test` first; 48 checks finish in seconds. A new verification rule should arrive with a case: the ones in `test/verify.test.mjs` are the template, each standing for a "should have refused but admitted" or "should have admitted but refused".
+
+You do not need an issue before a pull request, but **a change to protocol behaviour should say what it rests on** — which sentence of SEP-2640, or which scenario in the conformance suite. This plugin's value is that it keeps to the rules, not that it does more.
+
+```bash
+npm install
+npm test                 # 48 checks, no network
+npm run test:coverage    # about 90% lines
+```
+
 ## License
 
 [MIT](LICENSE)
