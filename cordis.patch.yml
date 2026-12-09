@@ -4,12 +4,12 @@
       config:
         # One entry per MCP server that publishes skills with the Skills
         # extension (SEP-2640). A server that wants a gateway key takes it in
-        # `headers`; add that in your own profile's cordis.patch.yml, which may
-        # use `!!js` to read the key from the environment.
+        # `headers`; a `${NAME}` there is expanded from the environment, so the
+        # patch holds a name rather than the secret.
         #
         #   servers:
         #     - name: magpie
         #       url: http://127.0.0.1:3425/mcp/magpie/hub
         #       headers:
-        #         Authorization: !!js `Bearer ${process.env.MAGPIE_API_KEY ?? ''}`
+        #         Authorization: 'Bearer ${MAGPIE_API_KEY}'
         servers: []

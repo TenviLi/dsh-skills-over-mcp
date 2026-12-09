@@ -59,7 +59,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
       - name: magpie
         url: http://192.168.3.3:3425/mcp/magpie/hub
         headers:
-          Authorization: !!js `Bearer ${process.env.MAGPIE_API_KEY ?? ''}`
+          Authorization: 'Bearer ${MAGPIE_API_KEY}'
 ```
 
 **The Settings panel edits all of it and applies at once**; a change made there is kept in the cache directory and survives a restart, while the patch stays the default.
@@ -67,14 +67,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 > [!NOTE]
 > **Configured separately from the two shipped MCP plugins.** Those cover reading `resources` and managing server connections; a server this plugin should read skills from is named again here. The reason is concrete: their server list lives in each plugin row's `config`, and DSH gives a third-party plugin no way to enumerate another plugin's configuration — only its own row.
 >
-> The key itself can live in one place: a `headers` value supports `${NAME}`, expanded from the environment.
->
-> ```yaml
-> headers:
->   Authorization: 'Bearer ${MAGPIE_API_KEY}'
-> ```
->
-> Simpler than a `!!js` template, and it keeps the secret out of the patch's own text.
+> The key itself can live in one place: **a `headers` value supports `${NAME}`, expanded from the environment**, so the patch holds a name rather than the secret. A name that is not set is left exactly as written, rather than becoming an empty string.
 
 ### Global
 

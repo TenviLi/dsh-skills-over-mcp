@@ -59,7 +59,7 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
       - name: magpie
         url: http://192.168.3.3:3425/mcp/magpie/hub
         headers:
-          Authorization: !!js `Bearer ${process.env.MAGPIE_API_KEY ?? ''}`
+          Authorization: 'Bearer ${MAGPIE_API_KEY}'
 ```
 
 **设置面板能改全部配置且立即生效**；面板里的改动存在缓存目录，重启后保留，profile 里的 patch 作为默认值。
@@ -67,14 +67,7 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 > [!NOTE]
 > **和内置的两个 MCP 插件各自配置。** 官方那两个插件（「MCP 资源访问」「MCP 服务器管理」）管的是 `resources` 读取和服务器连接；本插件要用同一个服务器时，需要在这里再写一行。原因很实在：它们的服务器清单是各自插件行的 `config`，DSH 没有给第三方插件枚举别的插件配置的 API——只能读自己那行。
 >
-> 密钥可以只写一处：`headers` 的值支持 `${NAME}`，从环境变量展开。
->
-> ```yaml
-> headers:
->   Authorization: 'Bearer ${MAGPIE_API_KEY}'
-> ```
->
-> 这比 `!!js` 模板简单，也不会把密钥写进 patch 的正文里。
+> 密钥本身可以只写一处：**`headers` 的值支持 `${NAME}`，从环境变量展开**，所以 patch 里放的是变量名而不是密钥。变量不存在时原样保留，不会变成空字符串。
 
 ### 全局
 
