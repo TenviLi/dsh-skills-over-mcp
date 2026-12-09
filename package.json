@@ -1,0 +1,62 @@
+{
+  "name": "dsh-skills-over-mcp",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./client": "./client.js"
+  },
+  "files": [
+    "index.js",
+    "mcp.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.2.0",
+    "@modelcontextprotocol/core": "2.2.0",
+    "@deepseek-ai/schemastery": "3.19.0"
+  },
+  "description": "Serve an MCP server's Skills-extension (SEP-2640) skills in DeepSeek Harness's own skill catalog, verified against the SHA-256 its server listed.",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "mcp",
+    "skills",
+    "sep-2640",
+    "agent-skills",
+    "deepseek-harness"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/TenviLi/dsh-skills-over-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TenviLi/dsh-skills-over-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TenviLi/dsh-skills-over-mcp/issues"
+  },
+  "author": {
+    "name": "TenviLi"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

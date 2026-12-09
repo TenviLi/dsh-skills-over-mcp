@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "MCP 技能",
+    "description": "把 MCP 服务器通过 Skills 扩展发布的技能加入 harness 自己的技能目录；模型看到之前，每个技能都会按服务器列出的 SHA-256 校验。",
+    "detail": "docs/DETAIL.md"
+  }
+}

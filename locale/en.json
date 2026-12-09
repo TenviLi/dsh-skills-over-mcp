@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "MCP skills",
+    "description": "Adds the skills an MCP server publishes with the Skills extension to the harness's own catalog, verifying each skill against the SHA-256 its server listed before the model sees it.",
+    "detail": "docs/DETAIL.md"
+  }
+}

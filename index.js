@@ -1,0 +1,1010 @@
+/**
+ * Servers' skills, in the harness's own catalog.
+ *
+ * The Skills extension (SEP-2640) lets an MCP server publish skills: a catalog
+ * with a SHA-256 per file, a way to refresh one skill's digests, and the files
+ * as `skill://` resources. This plugin makes those skills ordinary DSH skills,
+ * so the model discovers and loads them exactly as it does a local one, while
+ * the bytes stay on the server and are verified against the digest the catalog
+ * promised on every load.
+ *
+ * @module
+ */
+
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+
+import Schema from '@deepseek-ai/schemastery'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join, resolve, sep } from 'node:path'
+
+import { McpError, SKILLS_EXTENSION, SkillEntry, SkillsServer, digestOf, parseFrontMatter, verifyEntry } from './mcp.js'
+
+/**
+ * Precedence rank for skills from a server. Below the local filesystem
+ * provider's, so a skill of the user's own name wins over one a server
+ * publishes.
+ */
+const MCP_SKILL_RANK = 600
+
+/** The provider name this plugin registers under. */
+const PROVIDER = 'mcp'
+
+/** The read-only route that reports what this plugin found. */
+const STATUS_PATH = '/api/dsh-skills-over-mcp/status'
+
+/** The route that reads and writes what the panel may change. */
+const CONFIG_PATH = '/api/dsh-skills-over-mcp/config'
+
+/** The route that re-reads the catalog or loads one skill, on demand. */
+const ACT_PATH = '/api/dsh-skills-over-mcp/act'
+
+/** How long a fallback refresh interval runs when the server sends no `ttlMs`. */
+const DEFAULT_REFRESH_MS = 300_000
+
+/**
+ * How many skills one server may contribute before the rest are left out.
+ *
+ * A catalog is prompt text: every skill's name and description is carried in
+ * the model's context, so a server publishing hundreds of them spends a
+ * budget the user did not agree to. Claude Code caps a server at 100 for the
+ * same reason, and this is that default made visible and adjustable.
+ */
+const DEFAULT_MAX_SKILLS = 100
+
+/** How much of one skill's description reaches the model's catalog. */
+const DEFAULT_DESCRIPTION_MAX = 1024
+
+/**
+ * Where a loaded skill's files are written.
+ *
+ * The bytes stay on the server and are the truth; this is a cache of the files
+ * a skill needs, so that a body saying "read `references/FORMS.md`" resolves
+ * against real files the harness's own tools can open. Every file written has
+ * already been checked against the digest its catalog entry promised, and a
+ * file whose check fails is never written.
+ */
+function defaultCacheDir() {
+  const home = process.env.DSH_HOME
+  return home === undefined || home === ''
+    ? join(tmpdir(), 'dsh-mcp-skill-cache')
+    : join(home, 'mcp-skill-cache')
+}
+
+/** The front-end field a skill uses to say the model must not start it by itself. */
+const NO_MODEL_INVOCATION = 'disable-model-invocation'
+
+/**
+ * Register the provider.
+ * @param {import('@deepseek-ai/cordis').Context} ctx - the plugin's context.
+ * @param {unknown} config - the row's `config`.
+ * @returns {void}
+ */
+export async function apply(ctx, config) {
+  const base = readConfig(config)
+  const cacheDir = typeof config?.cacheDir === 'string' && config.cacheDir !== '' ? config.cacheDir : base.cacheDir
+  // What the panel saved wins over the patch: it is the newer instruction, and
+  // the patch keeps working as the default a fresh install starts from.
+  const saved = await loadOverride(cacheDir)
+  const raw = saved === undefined ? (config ?? {}) : { ...config, ...saved, cacheDir }
+  const settings = readConfig(raw)
+  if (settings.servers.length === 0) {
+    // Installed and configured are two steps: say which one is missing rather
+    // than looking like a plugin that found no skills.
+    warn(ctx, 'no servers configured, so no skills are added; put a server in this row\'s `servers` in your profile\'s cordis.patch.yml')
+  }
+  const pool = new ServerPool(ctx, settings)
+  pool.raw = raw
+  // The catalog lives inside a provider the registry pulls; nothing else can
+  // ask this plugin what it found. A read-only route is how a page, a script or
+  // a support thread can see it.
+  ctx.inject(['webServer'], (web) => {
+    web.effect(() => web.webServer.register({
+      kind: 'exact',
+      path: STATUS_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.statusCode = 405
+          res.setHeader('allow', 'GET, HEAD')
+          res.end()
+          return
+        }
+        // A page opened before anything asked for a skill would otherwise show
+        // servers with no skills: the catalog is built on demand, so the status
+        // read is what makes the demand.
+        if (pool.catalog.length === 0 && pool.servers.size > 0) {
+          await listSkills(pool, settings, {}).catch(() => undefined)
+        }
+        const body = JSON.stringify(buildStatus(pool))
+        res.statusCode = 200
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end(body)
+      },
+    }), `dsh-skills-over-mcp: GET ${STATUS_PATH}`)
+
+    web.effect(() => web.webServer.register({
+      kind: 'exact',
+      path: CONFIG_PATH,
+      handler: async (req, res) => {
+        if (req.method === 'GET') {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.setHeader('cache-control', 'no-store')
+          res.end(JSON.stringify(pool.raw))
+          return
+        }
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          res.setHeader('allow', 'GET, POST')
+          res.end()
+          return
+        }
+        try {
+          const body = await readJson(req)
+          const next = readConfig(body?.config ?? body)
+          await saveOverride(pool.settings.cacheDir, body?.config ?? body)
+          await reconfigure(pool, next, body?.config ?? body)
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ ok: true, status: buildStatus(pool) }))
+        } catch (error) {
+          res.statusCode = 400
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ ok: false, error: describe(error) }))
+        }
+      },
+    }), `dsh-skills-over-mcp: GET/POST ${CONFIG_PATH}`)
+
+    web.effect(() => web.webServer.register({
+      kind: 'exact',
+      path: ACT_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405
+          res.setHeader('allow', 'POST')
+          res.end()
+          return
+        }
+        try {
+          const body = await readJson(req)
+          const name = typeof body?.name === 'string' ? body.name : undefined
+          const uri = typeof body?.uri === 'string' ? body.uri : undefined
+          const action =
+            body?.action === 'refresh' ? 'refresh' : uri !== undefined ? 'load-uri' : 'verify'
+          if (action === 'refresh') {
+            pool.catalog = []
+            pool.invalidate?.()
+            await listSkills(pool, pool.settings, {}).catch(() => undefined)
+            send(res, 200, { ok: true, status: buildStatus(pool) })
+            return
+          }
+          if (action === 'load-uri') {
+            // A listing may be partial, or generated, so a skill can be known
+            // by its URI without appearing in it. The extension's baseline is
+            // that a URI alone is enough to read a skill.
+            const slash = uri.lastIndexOf('/')
+            if (!uri.startsWith('skill://') || slash < 'skill://'.length) {
+              send(res, 400, { ok: false, error: 'a skill URI looks like skill://<name>/SKILL.md' })
+              return
+            }
+            const who = uri.slice('skill://'.length, slash)
+            let loaded
+            for (const [serverName, server] of pool.servers) {
+              if (server.conf?.enabled === false) continue
+              try {
+                await server.connect()
+              } catch {
+                continue
+              }
+              if (!server.servesSkills) continue
+              const entry = await server.getSkill(uri).catch(() => undefined)
+              if (entry === undefined) continue
+              const bytes = await server.readResource(uri).catch(() => undefined)
+              if (bytes === undefined) continue
+              const checked = verifyEntry(entry, bytes)
+              loaded = {
+                ok: checked.ok,
+                server: serverName,
+                name: kebab(typeof entry.frontmatter.name === 'string' ? entry.frontmatter.name : who),
+                ...(checked.ok
+                  ? { contentBytes: checked.body.length }
+                  : { error: checked.why }),
+              }
+              break
+            }
+            send(res, loaded === undefined ? 404 : 200, loaded ?? {
+              ok: false,
+              error: `no configured server serves ${uri}`,
+            })
+            return
+          }
+          if (name === undefined) {
+            send(res, 400, { ok: false, error: 'a name is needed' })
+            return
+          }
+          const candidate = pool.catalog.find((c) => c.name === name)
+          if (candidate === undefined) {
+            send(res, 404, { ok: false, error: `no skill called ${name} is in the catalog` })
+            return
+          }
+          const started = Date.now()
+          const definition = await pool.provider.get(candidate, {})
+          send(res, 200, {
+            ok: definition !== undefined,
+            ms: Date.now() - started,
+            ...(definition === undefined
+              ? { error: 'it was refused; the reason is in the harness log' }
+              : {
+                  contentBytes: definition.content.length,
+                  path: definition.path,
+                  resourceBase: definition.resourceBase,
+                }),
+            status: buildStatus(pool),
+          })
+        } catch (error) {
+          send(res, 400, { ok: false, error: describe(error) })
+        }
+      },
+    }), `dsh-skills-over-mcp: POST ${ACT_PATH}`)
+  })
+  ctx.effect(() =>
+    ctx.skills.registerProvider((control) => {
+      pool.watch(control)
+      pool.provider = {
+        name: PROVIDER,
+        list: (options) => listSkills(pool, pool.settings, options),
+        get: (candidate, options) => loadSkill(pool, candidate, options),
+      }
+      return pool.provider
+    }),
+  )
+}
+
+/** Services this plugin cannot run without. */
+export const inject = ['skills']
+
+/**
+ * What this plugin may be told, declared so the harness can validate a patch
+ * and render a form for it rather than asking anyone to write YAML by hand.
+ *
+ * @type {import('@deepseek-ai/schemastery').default}
+ */
+export const Config = Schema.object({
+  servers: Schema.array(
+    Schema.object({
+      name: Schema.string().description('Becomes the prefix of every skill this server publishes.'),
+      url: Schema.string().description('A Streamable HTTP endpoint. Give this or `command`, not both.'),
+      command: Schema.string().description('A program that speaks MCP over stdio.'),
+      args: Schema.array(Schema.string()).description('Arguments for `command`.'),
+      env: Schema.dict(Schema.string()).description('Environment variables for `command`.'),
+      headers: Schema.dict(Schema.string()).description('Headers every request carries, such as a gateway key.'),
+      enabled: Schema.boolean().default(true).description('Off keeps the row and its key without reading it.'),
+      include: Schema.array(Schema.string()).description('Name patterns to keep; empty means every skill.'),
+      exclude: Schema.array(Schema.string()).description('Name patterns to drop. Wins over `include`.'),
+      maxSkills: Schema.natural().default(100).description('How many of this server’s skills the catalog may carry.'),
+      timeoutMs: Schema.natural().default(30_000).description('How long one request may take, in milliseconds.'),
+    }),
+  ).default([]).description('One entry per MCP server that publishes skills with the Skills extension.'),
+  namespace: Schema.boolean().default(true).description('Prefix each skill name with its server, so two servers cannot shadow each other.'),
+  materialize: Schema.boolean().default(true).description("Write a loaded skill’s files under the cache, so its body can reference them."),
+  allowDynamic: Schema.boolean().default(false).description('Load skills whose content is generated and therefore unverifiable.'),
+  cacheDir: Schema.string().description('Where those files are written; empty uses a default under DSH_HOME.'),
+  refreshMs: Schema.natural().default(300_000).description('Re-read interval when a server sends no `ttlMs`.'),
+  descriptionMaxChars: Schema.natural().default(1024).description('How much of each description reaches the catalog.'),
+})
+
+/**
+ * Read and check the row's configuration.
+ * @param {unknown} config - what the patch supplied.
+ * @returns {{servers: Array<{name: string, url: string, headers: Record<string, string>, timeoutMs: number}>, namespace: boolean, refreshMs: number}} the resolved settings.
+ */
+function readConfig(config) {
+  const raw = /** @type {any} */ (config ?? {})
+  const list = raw.servers
+  if (list !== undefined && !Array.isArray(list)) {
+    throw new Error('mcp-skills: `servers` must be a list of { name, url }')
+  }
+  // An installation starts with no servers and adds them in the profile's
+  // patch: a plugin that refuses to activate until it is configured cannot be
+  // installed, seen in Plugin Manager, and then configured.
+  const configured = Array.isArray(list) ? list : []
+  const seen = new Set()
+  const servers = configured.map((entry) => {
+    const url = typeof entry?.url === 'string' ? entry.url : undefined
+    const command = typeof entry?.command === 'string' ? entry.command : undefined
+    const name = String(entry?.name ?? url ?? command ?? '')
+    // A server is reached one of two ways: an http(s) endpoint, or a program
+    // that speaks MCP over stdio.
+    if (url !== undefined && !/^https?:\/\//.test(url)) {
+      throw new Error(`mcp-skills: server "${name}" needs an http(s) url, or a command`)
+    }
+    if (url === undefined && command === undefined) {
+      throw new Error(`mcp-skills: server "${name}" needs a url or a command`)
+    }
+    // A name becomes the front half of every skill name it publishes, so two
+    // servers cannot share one and silently shadow each other's skills.
+    const key = kebab(name)
+    if (key === '') throw new Error(`mcp-skills: server "${name}" has no letters or digits in its name`)
+    if (seen.has(key)) throw new Error(`mcp-skills: two servers are both called "${key}"`)
+    seen.add(key)
+    return {
+      name: key,
+      ...(url === undefined ? {} : { url }),
+      ...(command === undefined ? {} : { command }),
+      args: Array.isArray(entry?.args) ? entry.args.map(String) : [],
+      env: readHeaders(entry?.env),
+      headers: readHeaders(entry?.headers),
+      timeoutMs: Number.isFinite(entry?.timeoutMs) ? Number(entry.timeoutMs) : 30_000,
+      // A server can be kept without being read: turning one off is not the
+      // same as forgetting it, and the key it holds should survive.
+      enabled: entry?.enabled !== false,
+      include: readPatterns(entry?.include),
+      exclude: readPatterns(entry?.exclude),
+      maxSkills: Number.isInteger(entry?.maxSkills) && entry.maxSkills >= 0 ? Number(entry.maxSkills) : DEFAULT_MAX_SKILLS,
+    }
+  })
+  return {
+    servers,
+    namespace: raw.namespace !== false,
+    refreshMs: Number.isFinite(raw.refreshMs) ? Number(raw.refreshMs) : DEFAULT_REFRESH_MS,
+    // A skill the server says is generated cannot be verified against a digest.
+    // The extension lets a host decline those, and every host that has been
+    // asked to decides by policy: off unless the user says otherwise.
+    allowDynamic: raw.allowDynamic === true,
+    cacheDir: typeof raw.cacheDir === 'string' && raw.cacheDir !== '' ? raw.cacheDir : defaultCacheDir(),
+    // Writing a skill's files is what lets a body reference them; turning it
+    // off leaves the skill readable and its supporting files unreachable.
+    materialize: raw.materialize !== false,
+    descriptionMaxChars:
+      Number.isInteger(raw.descriptionMaxChars) && raw.descriptionMaxChars > 0
+        ? Number(raw.descriptionMaxChars)
+        : DEFAULT_DESCRIPTION_MAX,
+  }
+}
+
+/**
+ * Read a name-pattern list, where `*` matches any run of characters.
+ * @param {unknown} raw - what the configuration supplied.
+ * @returns {Array<{source: string, test: (name: string) => boolean}>} the patterns.
+ */
+function readPatterns(raw) {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((p) => typeof p === 'string' && p !== '')
+    .map((p) => {
+      const escaped = p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*')
+      const test = new RegExp(`^${escaped}$`)
+      return { source: p, test: (name) => test.test(name) }
+    })
+}
+
+/**
+ * Read a `headers` map as plain strings.
+ * @param {unknown} raw - what the configuration supplied.
+ * @returns {Record<string, string>} the headers, empty when none were given.
+ */
+function readHeaders(raw) {
+  if (raw === null || typeof raw !== 'object') return {}
+  /** @type {Record<string, string>} */
+  const out = {}
+  for (const [key, value] of Object.entries(raw)) out[key] = String(value)
+  return out
+}
+
+/** Connections to the configured servers, kept between lookups. */
+class ServerPool {
+  /**
+   * @param {import('@deepseek-ai/cordis').Context} ctx - the plugin's context.
+   * @param {{servers: Array<{name: string, url: string, headers: Record<string, string>, timeoutMs: number}>, refreshMs: number}} settings - the resolved settings.
+   */
+  constructor(ctx, settings) {
+    this.ctx = ctx
+    this.settings = settings
+    /** @type {Map<string, SkillsServer>} */
+    this.servers = new Map()
+    for (const entry of settings.servers) {
+      const server = new SkillsServer(entry)
+      // The connection answers requests; the row's settings (enabled, include,
+      // exclude, maxSkills) are not its business, so they travel beside it
+      // rather than on it.
+      server.conf = entry
+      this.servers.set(entry.name, server)
+    }
+    /** @type {Map<string, {entry: SkillEntry, at: number}>} */
+    this.cached = new Map()
+    /** @type {(() => void) | undefined} */
+    this.invalidate = undefined
+    /** @type {NodeJS.Timeout | undefined} */
+    this.timer = undefined
+    /**
+     * The configuration as it was given, for the panel to edit.
+     *
+     * The resolved settings are what this plugin runs on, but they are not what
+     * a form should be handed: pattern lists arrive there as compiled matchers,
+     * and a form that echoed them back would write matchers where strings are
+     * expected.
+     * @type {any}
+     */
+    this.raw = {}
+    /** @type {any[]} */
+    this.catalog = []
+    /** @type {Map<string, string>} */
+    this.errors = new Map()
+    /**
+     * How often each skill was actually loaded, and when it last was.
+     *
+     * A catalog entry costs context whether or not the model ever uses it, so
+     * which skills earn that is worth knowing. Keyed by the shown name.
+     * @type {Map<string, {loads: number, lastLoadAt: string, refusals: number}>}
+     */
+    this.uses = new Map()
+  }
+
+  /**
+   * Re-read the catalog when the server says it may have changed.
+   * @param {{signal: AbortSignal, invalidate: () => void}} control - this registration's lifecycle and invalidation capability.
+   * @returns {void}
+   */
+  watch(control) {
+    this.invalidate = control.invalidate
+    control.signal.addEventListener('abort', () => {
+      if (this.timer !== undefined) clearTimeout(this.timer)
+      this.timer = undefined
+    }, { once: true })
+  }
+
+  /**
+   * Schedule the next catalog re-read.
+   *
+   * The registry has no TTL of its own, so a provider that can change has to
+   * say so. The server's own `ttlMs` is how long it offered to stand behind the
+   * catalog it just sent; waiting that long is the honest interval, and a
+   * shorter one would re-read a catalog the server told us not to.
+   *
+   * @param {number | undefined} ttlMs - the hint the server sent.
+   * @returns {void}
+   */
+  schedule(ttlMs) {
+    if (this.invalidate === undefined) return
+    if (this.timer !== undefined) clearTimeout(this.timer)
+    const wait = Number.isFinite(ttlMs) && Number(ttlMs) > 0 ? Number(ttlMs) : this.settings.refreshMs
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      this.cached.clear()
+      this.invalidate?.()
+    }, Math.min(Math.max(wait, 1_000), 24 * 60 * 60 * 1_000))
+    this.timer.unref?.()
+  }
+}
+
+/**
+ * Every skill the configured servers publish.
+ * @param {ServerPool} pool - the connections.
+ * @param {{namespace: boolean}} settings - the resolved settings.
+ * @param {{cwd?: string, signal?: AbortSignal}} options - the lookup's options.
+ * @returns {Promise<{candidates: any[], complete: boolean}>} the candidates and whether every server answered.
+ */
+async function listSkills(pool, settings, options) {
+  /** @type {any[]} */
+  const candidates = []
+  let complete = true
+  let shortestTtl
+  for (const [name, server] of pool.servers) {
+    const conf = server.conf ?? {}
+    if (conf.enabled === false) continue
+    try {
+      await server.connect(options.signal)
+      if (!server.servesSkills) continue
+      const reply = await server.listSkills(options.signal)
+      pool.errors.delete(name)
+      let kept = 0
+      let left = 0
+      for (const entry of reply.entries) {
+        const candidate = candidateOf(name, server, entry, settings)
+        if (candidate === undefined || !allowed(conf, candidate.name, entry)) {
+          left += 1
+          continue
+        }
+        // The cap is on what the catalog spends, so it counts what would be
+        // shown, after the include and exclude lists had their say.
+        if (kept >= conf.maxSkills) {
+          left += 1
+          continue
+        }
+        candidates.push(candidate)
+        kept += 1
+      }
+      if (left > 0) {
+        warn(pool.ctx, `${name}: ${left} skill(s) left out — by include/exclude, or past maxSkills ${conf.maxSkills}`)
+      }
+      if (reply.ttlMs !== undefined) {
+        shortestTtl = shortestTtl === undefined ? reply.ttlMs : Math.min(shortestTtl, reply.ttlMs)
+      }
+    } catch (error) {
+      // One unreachable server does not take the others' skills with it, but
+      // the observation is incomplete: an empty catalog from a failed server
+      // must not be read as "it has none".
+      complete = false
+      pool.errors.set(name, describe(error))
+      warn(pool.ctx, `${name}: ${describe(error)}`)
+    }
+  }
+  pool.schedule(shortestTtl)
+  // A state file the user, a support thread, or a future settings page can
+  // read: the catalog is otherwise invisible between the plugin and the model.
+  pool.catalog = candidates
+  await writeStatus(pool)
+  return { candidates, complete }
+}
+
+/**
+ * One skill's body, verified against the entry the catalog promised.
+ * @param {ServerPool} pool - the connections.
+ * @param {any} candidate - the candidate this provider listed.
+ * @param {{cwd?: string, signal?: AbortSignal}} options - the lookup's options.
+ * @returns {Promise<any | undefined>} the definition, or undefined when it cannot be given safely.
+ */
+async function loadSkill(pool, candidate, options) {
+  const locator = candidate?.locator
+  if (locator === undefined) return undefined
+  const server = pool.servers.get(locator.server)
+  if (server === undefined) return undefined
+  try {
+    let entry = new SkillEntry(locator.entry)
+    const bytes = await server.readResource(entry.uri, options.signal)
+    if (bytes === undefined) return undefined
+    if (entry.resources === 'dynamic') {
+      // The server said this content is generated and published no digest, so
+      // there is nothing to check it against. That is a policy call, not a
+      // technical one: off unless the user allowed it.
+      if (!pool.settings.allowDynamic) {
+        warn(pool.ctx, `${candidate.name}: its content is generated, so it cannot be verified; set allowDynamic to load such skills anyway`)
+        return undefined
+      }
+      const { body, present } = parseFrontMatter(new TextDecoder().decode(bytes))
+      if (!present) {
+        warn(pool.ctx, `${candidate.name}: its SKILL.md has no front matter`)
+        return undefined
+      }
+      return {
+        name: candidate.name,
+        description: candidate.description,
+        invocation: candidate.invocation,
+        source: candidate.source,
+        provider: PROVIDER,
+        ...(candidate.resourceBase === undefined ? {} : { resourceBase: candidate.resourceBase }),
+        content: body,
+        metadata: entry.frontmatter,
+      }
+    }
+    let checked = verifyEntry(entry, bytes)
+    if (!checked.ok) {
+      // The catalog we hold is stale. The extension's own recovery path is to
+      // refresh this one skill with `skills/get` — never to re-enumerate — and
+      // to read again under the entry that answers with.
+      const refused = checked.why
+      const fresh = await server.getSkill(entry.uri, options.signal)
+      if (fresh === undefined) {
+        warn(pool.ctx, `${candidate.name}: ${refused}`)
+        return undefined
+      }
+      entry = fresh
+      const again = await server.readResource(entry.uri, options.signal)
+      if (again === undefined) return undefined
+      checked = verifyEntry(entry, again)
+      if (!checked.ok) {
+        note(pool, candidate.name, 'refusal')
+        warn(pool.ctx, `${candidate.name}: still ${checked.why} after skills/get`)
+        return undefined
+      }
+      pool.cached.set(candidate.name, { entry, at: Date.now() })
+    }
+    // The files are written only after their checks pass, so a body that
+    // points at `references/FORMS.md` resolves against something that was
+    // verified against the catalog before it appeared on disk.
+    let dir
+    if (pool.settings.materialize) {
+      try {
+        dir = await materialize(pool, server, entry, candidate.name, options.signal)
+      } catch (error) {
+        // The skill itself is still readable and verified; only its supporting
+        // files cannot be reached.
+        warn(pool.ctx, `${candidate.name}: its files were not written (${describe(error)})`)
+      }
+    }
+    note(pool, candidate.name, 'load')
+    return {
+      name: candidate.name,
+      description: candidate.description,
+      ...(candidate.whenToUse === undefined ? {} : { whenToUse: candidate.whenToUse }),
+      invocation: candidate.invocation,
+      source: candidate.source,
+      provider: PROVIDER,
+      ...(dir === undefined
+        ? candidate.resourceBase === undefined ? {} : { resourceBase: candidate.resourceBase }
+        : { path: join(dir, 'SKILL.md'), resourceBase: { kind: 'directory', path: dir } }),
+      content: checked.body,
+      metadata: entry.frontmatter,
+    }
+  } catch (error) {
+    if (typeof candidate?.name === 'string') note(pool, candidate.name, 'refusal')
+    warn(pool.ctx, `${candidate?.name}: ${describe(error)}`)
+    return undefined
+  }
+}
+
+/** The last catalog this plugin built, for anything outside it to read. */
+class StatusBook {
+  constructor() {
+    /** @type {Map<string, any>} */
+    this.servers = new Map()
+  }
+}
+
+/** Where the panel's changes are kept, so they survive a restart. */
+const OVERRIDE_FILE = 'config.json'
+
+/**
+ * Read one request body as JSON.
+ * @param {import('node:http').IncomingMessage} req - the request.
+ * @returns {Promise<any>} the parsed body.
+ */
+/**
+ * Answer one route with JSON.
+ * @param {import('node:http').ServerResponse} res - the response.
+ * @param {number} status - the HTTP status.
+ * @param {any} body - what to send.
+ * @returns {void}
+ */
+function send(res, status, body) {
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(JSON.stringify(body))
+}
+
+async function readJson(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    // A configuration is small; anything large is not one.
+    if (size > 1_000_000) throw new Error('the body is too large to be a configuration')
+    chunks.push(chunk)
+  }
+  const text = Buffer.concat(chunks).toString('utf8')
+  if (text.trim() === '') return {}
+  return JSON.parse(text)
+}
+
+/**
+ * Keep the panel's configuration beside the cache.
+ * @param {string} cacheDir - where the cache lives.
+ * @param {any} config - the configuration to keep.
+ * @returns {Promise<void>} resolves once written.
+ */
+async function saveOverride(cacheDir, config) {
+  await mkdir(cacheDir, { recursive: true })
+  await writeFile(join(cacheDir, OVERRIDE_FILE), `${JSON.stringify(config, null, 2)}\n`)
+}
+
+/**
+ * Read back what the panel saved, or undefined when nothing was.
+ * @param {string} cacheDir - where the cache lives.
+ * @returns {Promise<any | undefined>} the saved configuration.
+ */
+async function loadOverride(cacheDir) {
+  try {
+    return JSON.parse(await readFile(join(cacheDir, OVERRIDE_FILE), 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Replace what this plugin is doing with a new configuration.
+ *
+ * The provider registration cannot change shape, so the settings it reads are
+ * swapped under it and the pool is rebuilt: new servers, new namespaces, new
+ * limits. Existing connections to servers that are still configured are kept,
+ * so a change of a limit does not re-handshake everything.
+ *
+ * @param {ServerPool} pool - the live pool.
+ * @param {any} next - the configuration to run.
+ * @returns {Promise<void>} resolves once applied.
+ */
+async function reconfigure(pool, next, raw) {
+  const kept = new Map(pool.servers)
+  pool.settings = next
+  if (raw !== undefined) pool.raw = raw
+  const servers = new Map()
+  for (const entry of next.servers) {
+    const existing = kept.get(entry.name)
+    if (existing !== undefined && existing.url === entry.url && existing.command === entry.command) {
+      existing.conf = entry
+      servers.set(entry.name, existing)
+      continue
+    }
+    await existing?.close().catch(() => {})
+    const server = new SkillsServer(entry)
+    server.conf = entry
+    servers.set(entry.name, server)
+  }
+  for (const [name, server] of kept) if (!servers.has(name)) await server.close().catch(() => {})
+  pool.servers = servers
+  pool.catalog = []
+  pool.uses.clear()
+  pool.errors.clear()
+  pool.invalidate?.()
+}
+
+/**
+ * Count one use of a skill.
+ * @param {ServerPool} pool - holds the counters.
+ * @param {string} name - the skill, as the catalog shows it.
+ * @param {'load' | 'refusal'} what - a load that succeeded, or one that could not be given.
+ * @returns {void}
+ */
+function note(pool, name, what) {
+  const entry = pool.uses.get(name) ?? { loads: 0, lastLoadAt: '', refusals: 0 }
+  if (what === 'load') {
+    entry.loads += 1
+    entry.lastLoadAt = new Date().toISOString()
+  } else {
+    entry.refusals += 1
+  }
+  pool.uses.set(name, entry)
+}
+
+/**
+ * What this plugin knows, as one JSON-serializable object.
+ *
+ * A provider is pulled by the registry and has no query surface of its own, so
+ * this is the shape both the status file and the read-only route answer with:
+ * what each configured server is, what protocol revision it settled on, and
+ * what every skill it contributed is made of.
+ *
+ * @param {ServerPool} pool - the connections and the resolved settings.
+ * @returns {any} the status.
+ */
+function buildStatus(pool) {
+  const byServer = new Map()
+  for (const c of pool.catalog) {
+    const name = c?.locator?.server ?? '?'
+    if (!byServer.has(name)) byServer.set(name, [])
+    const entry = c.locator?.entry ?? {}
+    const resources = entry.resources === 'dynamic' ? 'dynamic' : (entry.resources ?? [])
+    const files = resources === 'dynamic' ? 0 : resources.length
+    const bytes = resources === 'dynamic' ? 0 : resources.reduce((n, r) => n + (Number(r.size) || 0), 0)
+    byServer.get(name).push({
+      name: c.name,
+      declared: entry.frontmatter?.name ?? undefined,
+      uri: entry.uri,
+      description: c.description,
+      integrity: resources === 'dynamic' ? 'generated, unverifiable' : 'sha256 manifest',
+      files,
+      bytes,
+      frontmatter: entry.frontmatter ?? {},
+      ...(resources === 'dynamic'
+        ? {}
+        : {
+            resourceFiles: resources.map((r) => ({
+              uri: r.uri,
+              path: r.uri.slice(r.uri.indexOf('/', 'skill://'.length) + 1),
+              size: r.size,
+              digest: typeof r.digest === 'string' ? r.digest.slice(7, 15) : '',
+            })),
+          }),
+      ...(pool.uses.has(c.name) ? { uses: pool.uses.get(c.name) } : {}),
+    })
+  }
+  const servers = [...pool.servers].map(([name, server]) => {
+    const conf = server.conf ?? {}
+    const skills = byServer.get(name) ?? []
+    return {
+      name,
+      enabled: conf.enabled !== false,
+      ...(server.url === undefined ? {} : { url: server.url }),
+      ...(server.command === undefined ? {} : { command: server.command }),
+      connected: server.client !== undefined,
+      era: server.client === undefined ? undefined : server.protocolVersion,
+      skillsExtension: server.servesSkills,
+      directoryRead: server.readsDirectories,
+      ...(pool.errors.has(name) ? { error: pool.errors.get(name) } : {}),
+      skills,
+    }
+  })
+  return {
+    updatedAt: new Date().toISOString(),
+    cacheDir: pool.settings.cacheDir,
+    namespace: pool.settings.namespace,
+    materialize: pool.settings.materialize,
+    allowDynamic: pool.settings.allowDynamic,
+    refreshMs: pool.settings.refreshMs,
+    descriptionMaxChars: pool.settings.descriptionMaxChars,
+    servers,
+    totals: {
+      servers: servers.length,
+      enabled: servers.filter((s) => s.enabled).length,
+      skills: servers.reduce((n, s) => n + s.skills.length, 0),
+      loads: [...pool.uses.values()].reduce((n, u) => n + u.loads, 0),
+      refusals: [...pool.uses.values()].reduce((n, u) => n + u.refusals, 0),
+      files: servers.reduce((n, s) => n + s.skills.reduce((m, k) => m + k.files, 0), 0),
+      bytes: servers.reduce((n, s) => n + s.skills.reduce((m, k) => m + k.bytes, 0), 0),
+    },
+  }
+}
+
+/**
+ * Write that status beside the cache, where anything outside the harness can
+ * read it without a server.
+ *
+ * @param {ServerPool} pool - the connections and the resolved settings.
+ * @returns {Promise<void>} resolves once written.
+ */
+async function writeStatus(pool) {
+  try {
+    await mkdir(pool.settings.cacheDir, { recursive: true })
+    await writeFile(join(pool.settings.cacheDir, 'status.json'), `${JSON.stringify(buildStatus(pool), null, 2)}\n`)
+  } catch (error) {
+    warn(pool.ctx, `status.json was not written (${describe(error)})`)
+  }
+}
+
+/**
+ * Write a skill's files under the cache, checking each one first.
+ *
+ * A file already on disk whose size and digest match the manifest is left
+ * alone: the bytes are the server's, and a matching digest is what says this
+ * copy is still the one the catalog promised, so a second load costs a stat
+ * rather than a fetch.
+ *
+ * @param {ServerPool} pool - the connections and the resolved settings.
+ * @param {SkillsServer} server - the server that published the skill.
+ * @param {SkillEntry} entry - the entry, whose manifest names the files.
+ * @param {string} shown - the name the catalog shows, used for the folder.
+ * @param {AbortSignal | undefined} signal - cancels the work.
+ * @returns {Promise<string>} the directory the skill now lives in.
+ */
+async function materialize(pool, server, entry, shown, signal) {
+  if (entry.resources === 'dynamic') throw new Error('a generated skill has no manifest to write from')
+  const root = resolve(pool.settings.cacheDir, server.name, shown)
+  for (const file of entry.resources) {
+    const relative = file.uri.startsWith(entry.uri.replace(/\/SKILL\.md$/, '/'))
+      ? file.uri.slice(entry.uri.replace(/\/SKILL\.md$/, '/').length)
+      : file.uri.slice(file.uri.indexOf('/', 'skill://'.length) + 1)
+    if (relative === '' || relative.includes('..') || relative.startsWith('/')) {
+      throw new Error(`its manifest names a file outside the skill: ${file.uri}`)
+    }
+    const target = resolve(root, relative)
+    if (!target.startsWith(root + sep)) {
+      throw new Error(`its manifest names a file outside the skill: ${file.uri}`)
+    }
+    // Already here and still the bytes the manifest promised.
+    try {
+      const have = await readFile(target)
+      if (have.byteLength === file.size && digestOf(have) === file.digest) continue
+    } catch {
+      // absent, or unreadable: fetched below
+    }
+    const bytes = await server.readResource(file.uri, signal)
+    if (bytes === undefined) throw new Error(`the server no longer serves ${file.uri}`)
+    if (bytes.byteLength !== file.size) {
+      throw new Error(`${file.uri} is ${bytes.byteLength} bytes, and its entry says ${file.size}`)
+    }
+    const got = digestOf(bytes)
+    if (got !== file.digest) {
+      throw new Error(`${file.uri} has digest ${got}, and its entry says ${file.digest}`)
+    }
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, bytes)
+  }
+  return root
+}
+
+/**
+ * Map one catalog entry to a candidate the registry accepts.
+ * @param {string} serverName - the configured server's name.
+ * @param {SkillsServer} server - its connection.
+ * @param {SkillEntry} entry - the entry the server published.
+ * @param {{namespace: boolean}} settings - the resolved settings.
+ * @returns {any | undefined} the candidate, or undefined when the entry cannot be a skill.
+ */
+function candidateOf(serverName, server, entry, settings) {
+  const front = entry.frontmatter
+  const declared = typeof front.name === 'string' ? front.name : ''
+  const full = typeof front.description === 'string' ? front.description.trim() : ''
+  if (declared === '' || full === '') return undefined
+  // A description is prompt text carried for every skill in the catalog, so it
+  // is capped rather than trusted: a server that writes an essay for each of
+  // a hundred skills would fill the context before the model read anything.
+  const description =
+    full.length > settings.descriptionMaxChars ? `${full.slice(0, settings.descriptionMaxChars - 1)}…` : full
+  // Names are the per-origin namespace the extension asks a host for: two
+  // servers may publish the same skill name, and neither may shadow the other.
+  const own = kebab(declared)
+  if (own === '') return undefined
+  const name = settings.namespace ? `${serverName}-${own}` : own
+  // A skill the author said the model must not start by itself stays out of the
+  // model's catalog and remains available to the user.
+  const noModel = front[NO_MODEL_INVOCATION] === true || front[NO_MODEL_INVOCATION] === 'true'
+  return {
+    name,
+    description,
+    invocation: { modelInvocable: !noModel, userInvocable: true },
+    source: 'custom',
+    provider: PROVIDER,
+    rank: MCP_SKILL_RANK,
+    locator: { server: serverName, entry: { uri: entry.uri, frontmatter: front, resources: entry.resources } },
+    // The skill's files live on the server, not on this machine: a relative
+    // reference in the body resolves against the `skill://` tree there.
+    resourceBase: { kind: 'opaque', description: `skill://${declared}/ on ${serverName}` },
+    metadata: { extension: SKILLS_EXTENSION, directoryRead: server.readsDirectories },
+  }
+}
+
+/**
+ * Whether the include and exclude lists admit a skill.
+ *
+ * A pattern is matched against both the name as the user sees it and the name
+ * the server published, so `demo-skill` and `magpie-demo-skill` both select the
+ * same skill whichever way the user thinks of it.
+ *
+ * @param {any} server - one server's resolved settings.
+ * @param {string} shown - the name the catalog would show.
+ * @param {SkillEntry} entry - the entry it came from.
+ * @returns {boolean} whether it is admitted.
+ */
+function allowed(server, shown, entry) {
+  const declared = typeof entry.frontmatter.name === 'string' ? entry.frontmatter.name : ''
+  const names = [shown, declared, kebab(declared)].filter((n) => n !== '')
+  const exclude = server.exclude ?? []
+  const include = server.include ?? []
+  if (exclude.some((p) => names.some((n) => p.test(n)))) return false
+  if (include.length === 0) return true
+  return include.some((p) => names.some((n) => p.test(n)))
+}
+
+/**
+ * Reduce a name to the kebab-case form both the registry and the skill format use.
+ * @param {string} value - any name.
+ * @returns {string} lowercase letters, digits and single hyphens.
+ */
+function kebab(value) {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+/**
+ * One line describing a failure.
+ * @param {unknown} error - what happened.
+ * @returns {string} the description.
+ */
+/**
+ * Report a failure that did not stop the lookup.
+ *
+ * A server that is down, or a skill whose bytes stopped matching its entry, is
+ * worth seeing and not worth failing the whole catalog over. The logger is
+ * looked up the way Cordis exposes it and falls back to the console, because a
+ * plugin that cannot report is worse than one that reports plainly.
+ *
+ * @param {any} ctx - the plugin's context.
+ * @param {string} message - what happened.
+ * @returns {void}
+ */
+function warn(ctx, message) {
+  const say = ctx?.logger?.('mcp-skills')?.warn ?? ctx?.logger?.warn ?? console.warn
+  say.call(ctx?.logger?.('mcp-skills') ?? console, `mcp-skills: ${message}`)
+}
+
+/**
+ * One line describing a failure.
+ * @param {unknown} error - what happened.
+ * @returns {string} the description.
+ */
+function describe(error) {
+  if (error instanceof McpError) return `${error.message} (${error.code})`
+  return error instanceof Error ? error.message : String(error)
+}
