@@ -1,5 +1,37 @@
 # Changelog
 
+## 2.1.0
+
+Consent, which the plugin did not have. It could prove a skill was the one the
+server advertised; it could not represent a person agreeing to it.
+
+The model follows fast-agent, whose documentation states the rule: *installation
+signals your approval for running*, and `/skills update` treats any change to the
+file set as a new revision. Three independent controls, because they answer three
+different questions:
+
+- **`newSkills`** — `on` (default) or `quarantine`. In quarantine a skill enters
+  the catalog but not the model's means of starting it; it shows as pending until
+  approved. Deliberately not a modal: a prompt during a task is worse than a
+  marker in a list.
+- **Approval is bound to a revision, not a name.** A revision covers every file's
+  uri, digest and size, sorted — so adding, removing, renaming or rewriting any
+  file makes the old approval inapplicable and the skill returns to pending.
+  Verified end to end: approve a skill, change one byte on the server, and it is
+  pending again. Approvals persist in `approvals.json` beside the config, because
+  re-quarantining everything on restart would train people to click approve
+  without reading.
+- **`userOnly`** per server — patterns the model may not start while the user
+  still can. Between "on" and "excluded", which was previously the only choice.
+- **Generated skills are never model-invocable.** They have no revision, so
+  nothing can be pinned to them; `allowDynamic` now means the user may load one,
+  not that the model may start one.
+
+The same rule fast-agent states in bold is worth repeating here: integrity is not
+trust. A matching digest says the bytes are the ones the server listed, not that
+the server deserves it.
+
+## 2.0.1
 ## 2.0.1
 
 - The empty state said "add one below", which stopped being true when the form moved to its own tab. It now says where the form is and carries a button that switches to it.

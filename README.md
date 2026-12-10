@@ -78,7 +78,8 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 | `verifyEveryLoad` | `true` | 每次加载都哈希比对。关掉＝首次见到这个版本时校验，之后信任 |
 | `namespace` | `true` | 技能名前加服务器前缀，两个服务器不会互相遮蔽 |
 | `materialize` | `true` | 把加载过的技能文件写入缓存，正文才能引用 `references/…` |
-| `allowDynamic` | `false` | 是否加载"内容动态生成、无法校验"的技能 |
+| `allowDynamic` | `false` | 允许**用户**加载生成型技能；模型永远不能自己开始用它 |
+| `newSkills` | `'on'` | 首次见到某个 revision 时的行为：`on` 直接进目录，`quarantine` 等批准 |
 | `cacheDir` | `$DSH_HOME/mcp-skill-cache` | 文件写到哪；没有 profile 时用临时目录 |
 | `refreshMs` | `300000` | 服务器没给 `ttlMs` 时的回读间隔 |
 | `catalogCacheMs` | `30000` | 目录最多复用多久不再问服务器；`0` 关闭复用。**取它与服务器 `ttlMs` 的较小值** |
@@ -98,6 +99,7 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 | `headers` | — | 每个请求都带的头，比如网关密钥 |
 | `enabled` | `true` | 关掉时保留配置和密钥，但不读它 |
 | `include` / `exclude` | — | 名字通配模式，`*` 匹配任意字符；同时匹配显示名和发布名；`exclude` 优先 |
+| `userOnly` | — | 名字通配模式：模型不能自己开始用，用户仍可以 |
 | `maxSkills` | `100` | 这个服务器最多贡献多少个技能进目录 |
 | `rank` | `600` | 同名优先级：两个来源都提供同一个名字时，小的赢 |
 | `maxFileBytes` | `0` | 单文件超过这个就跳过该技能；`0` 用规范的 16 MiB 上限 |
@@ -113,6 +115,13 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 - 服务器给的 `ttlMs` 一到就重读；面板上也能手动重读，或对单个技能触发一次加载。
 - 一份清单可能只列出一部分，所以**知道 URI 就能直接加载**，不要求它出现在列表里。
 - 走 Streamable HTTP 或 stdio；协议时代由官方 MCP 客户端 SDK 协商（`2026-07-28`，不支持时回退到握手）。
+
+### ✅ 同意与信任
+
+- **新技能可以先进隔离区**（`newSkills: 'quarantine'`）：它出现在目录里，但模型没有资格自己开始用它，直到你批准。刻意不做弹窗——模型正在干活时弹窗比列表里一个标记更糟。
+- **批准绑定到 revision，不是绑定到名字**：revision 覆盖每个文件的 uri、摘要和大小（排序后）。服务器**增加、删除、改名、重写**任何文件，旧批准立刻失效，技能回到待批准。实测过：批准一个技能，改服务器上一个字节，它就退回待批准。
+- 批准存在配置文件旁边的 `approvals.json`，重启不会重新隔离——否则人会养成不看内容就点批准的习惯。
+- **生成型技能永远不能被模型主动调用**：它没有 revision，没有任何东西可以绑定。`allowDynamic` 的含义是"用户可以加载"，不是"模型可以开始"。
 
 ### 🛡 完整性
 

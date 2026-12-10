@@ -73,6 +73,13 @@ const DICT = {
     budgetChanged: '内容变了',
     tokensHint: '这条描述在每次请求里都占的 token（估算：中文约 1 字 1 token，英文约 4 字符 1 token）',
     changed: '变了',
+    pending: '待批准',
+    pendingHint: '这个版本还没被批准，模型不会自己开始用它。批准后绑定到当前版本；服务器改了任何文件，会重新变为待批准。',
+    approve: '批准',
+    revoke: '撤销批准',
+    userOnly: '仅用户可调用',
+    userOnlyHint: '模型不能自己开始用它，你可以。',
+    dynamiC: '生成型',
     changedAt: '内容变更于',
     exclude: '排除',
     excludeHint: '把它加进这个服务器的 exclude，目录里不再出现；随时可以在配置里删掉',
@@ -279,7 +286,9 @@ function SkillRow(props) {
     busy,
     result,
     t,
-    onExclude
+    onExclude,
+    onApprove,
+    onRevoke
   } = props;
   const tt = t ?? (key => EN[key] ?? key);
   const [open, setOpen] = React.useState(false);
@@ -313,7 +322,19 @@ function SkillRow(props) {
         }}>{(open ? '▾ ' : '▸ ') + skill.name}</span>}{
         // A skill whose bytes moved since the last listing is worth saying
         // out loud: the behaviour the model gets is not the one it had.
-        skill.changed === undefined ? null : <span {...{
+        skill.pending === true ? <span {...{
+          style: {
+            color: '#d29922',
+            fontSize: 11
+          },
+          title: tt('pendingHint')
+        }}>{'⏸ ' + tt('pending')}</span> : null}{skill.userOnly === true ? <span {...{
+          style: {
+            color: '#8ab4f8',
+            fontSize: 11
+          },
+          title: tt('userOnlyHint')
+        }}>{'👤 ' + tt('userOnly')}</span> : null}{skill.changed === undefined ? null : <span {...{
           style: {
             color: '#d29922',
             fontSize: 11
@@ -380,7 +401,30 @@ function SkillRow(props) {
           gap: 8,
           alignItems: 'center'
         }
-      }}>{<button {...{
+      }}>{skill.pending === true ? <button {...{
+          type: 'button',
+          title: tt('pendingHint'),
+          onClick: e => {
+            e.stopPropagation();
+            onApprove(skill.name);
+          },
+          style: {
+            fontSize: 11.5,
+            padding: '2px 10px',
+            cursor: 'pointer'
+          }
+        }}>{tt('approve')}</button> : null}{skill.pending !== true && skill.revision ? <button {...{
+          type: 'button',
+          onClick: e => {
+            e.stopPropagation();
+            onRevoke(skill.name);
+          },
+          style: {
+            fontSize: 11.5,
+            padding: '2px 10px',
+            cursor: 'pointer'
+          }
+        }}>{tt('revoke')}</button> : null}{<button {...{
           type: 'button',
           disabled: busy,
           onClick: e => {
@@ -485,6 +529,8 @@ function ServerCard(props) {
         skill: s,
         t,
         onExclude: name => void exclude(name),
+        onApprove: name => void approve(name),
+        onRevoke: name => void revoke(name),
         busy: busyName === s.name,
         result: results[s.name],
         onTest
@@ -1453,6 +1499,21 @@ function Panel(props) {
       setPulling(undefined);
     }
   }, []);
+  const decision = React.useCallback(async (action, name) => {
+    try {
+      const response = await fetch(ACT_PATH, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action, name })
+      });
+      const answer = await response.json().catch(() => ({}));
+      if (answer.status !== undefined) setState(prev => ({ ...prev, data: answer.status }));
+    } finally {
+      void load();
+    }
+  }, [load]);
+  const approve = name => void decision('approve', name);
+  const revoke = name => void decision('revoke', name);
   const exclude = React.useCallback(async name => {
     try {
       const response = await fetch(ACT_PATH, {

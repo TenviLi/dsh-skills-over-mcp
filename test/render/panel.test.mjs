@@ -8,7 +8,7 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { mountPanel, baseStatus } from './harness.mjs'
+import { mountPanel, baseStatus, settle } from './harness.mjs'
 
 /** @type {Awaited<ReturnType<typeof mountPanel>> | undefined} */
 let mounted
@@ -55,7 +55,7 @@ describe('the settings section', () => {
     mounted = await mountPanel()
     const [, configure] = [...mounted.container.querySelectorAll(tab())]
     configure.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
-    await Promise.resolve()
+    await settle()
     const text = mounted.container.textContent
     expect(text).toContain('serversSection')
     expect(text).toContain('behaviour')
@@ -66,7 +66,7 @@ describe('the settings section', () => {
     mounted = await mountPanel()
     const [, , diagnostics] = [...mounted.container.querySelectorAll(tab())]
     diagnostics.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
-    await Promise.resolve()
+    await settle()
     const text = mounted.container.textContent
     expect(text).toContain('audit')
     expect(text).toContain('cacheTitle')
@@ -81,11 +81,33 @@ describe('the settings section', () => {
     const cta = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'noServersCta')
     expect(cta).toBeTruthy()
     cta.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
-    await Promise.resolve()
+    await settle()
     // The Configure tab is selected and its form is on screen.
     const selected = [...mounted.container.querySelectorAll('[role="tab"]')].map((t) => t.getAttribute('aria-selected'))
     expect(selected).toEqual(['false', 'true', 'false'])
     expect(mounted.container.textContent).toContain('serversSection')
+  })
+
+  it('shows a pending revision on the row, and says the model will not start it', async () => {
+    const status = baseStatus()
+    status.servers[0].skills[1].pending = true
+    status.servers[0].skills[1].invocation = { modelInvocable: false, userInvocable: true }
+    mounted = await mountPanel({ status })
+
+    const text = mounted.container.textContent
+    expect(text).toContain('pending')
+    // The badge explains itself on hover; the sentence is part of the row, not
+    // a tooltip-only affordance.
+    expect(text).toContain('magpie-forms')
+  })
+
+  it('marks a skill the model may not start, without hiding it', async () => {
+    const status = baseStatus()
+    status.servers[0].skills[0].userOnly = true
+    status.servers[0].skills[0].invocation = { modelInvocable: false, userInvocable: true }
+    mounted = await mountPanel({ status })
+    expect(mounted.container.textContent).toContain('userOnly')
+    expect(mounted.container.textContent).toContain('magpie-demo')
   })
 
   it('names an empty install rather than showing nothing', async () => {

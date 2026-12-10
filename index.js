@@ -35,6 +35,8 @@ const PROVIDER = 'mcp'
 const STATUS_PATH = '/api/dsh-skills-over-mcp/status'
 const LOG_PATH = '/api/dsh-skills-over-mcp/log'
 const CACHE_PATH = '/api/dsh-skills-over-mcp/cache'
+/** The approvals file, beside the configuration the panel saves. */
+const APPROVALS_FILE = 'approvals.json'
 
 /** The route that reads and writes what the panel may change. */
 const CONFIG_PATH = '/api/dsh-skills-over-mcp/config'
@@ -101,6 +103,11 @@ export async function apply(ctx, config) {
   }
   const pool = new ServerPool(ctx, settings)
   pool.raw = raw
+  // Approvals outlive a restart: re-quarantining everything on boot would train
+  // people to click approve without reading.
+  for (const [key, revision] of Object.entries(await loadApprovals(settings.cacheDir))) {
+    pool.approvals.set(key, revision)
+  }
   // The catalog lives inside a provider the registry pulls; nothing else can
   // ask this plugin what it found. A read-only route is how a page, a script or
   // a support thread can see it.
@@ -183,6 +190,10 @@ export async function apply(ctx, config) {
                 ? 'probe'
                 : body?.action === 'pull'
                   ? 'pull'
+                  : body?.action === 'approve'
+                    ? 'approve'
+                    : body?.action === 'revoke'
+                      ? 'revoke'
                   : body?.action === 'exclude'
                     ? 'exclude'
                     : body?.action === 'acknowledge'
@@ -288,6 +299,32 @@ export async function apply(ctx, config) {
               cache: await cacheSnapshot(pool),
               status: buildStatus(pool),
             })
+            return
+          }
+          if (action === 'approve' || action === 'revoke') {
+            const target = String(body?.name ?? '')
+            const candidate = pool.catalog.find((c) => c.name === target)
+            if (candidate === undefined) {
+              send(res, 404, { ok: false, error: `no skill called ${target} is in the catalog` })
+              return
+            }
+            const serverName = candidate.locator?.server
+            const uri = candidate.locator?.entry?.uri
+            const revision = candidate.revision ?? ''
+            if (revision === '') {
+              send(res, 400, { ok: false, error: `${target} is generated, so it has no revision to approve` })
+              return
+            }
+            const key = approvalKeyOf(serverName, uri)
+            if (action === 'approve') pool.approvals.set(key, revision)
+            else pool.approvals.delete(key)
+            await saveApprovals(pool.settings.cacheDir, pool.approvals)
+            pool.note(serverName, {
+              kind: 'config',
+              detail: `${action === 'approve' ? 'approved' : 'revoked'} ${target} at ${revision.slice(0, 24)}…`,
+            })
+            await listSkills(pool, pool.settings, { force: true }).catch(() => undefined)
+            send(res, 200, { ok: true, [action === 'approve' ? 'approved' : 'revoked']: target, status: buildStatus(pool) })
             return
           }
           if (action === 'probe') {
@@ -479,6 +516,7 @@ export const Config = Schema.object({
       enabled: Schema.boolean().default(true).description('Off keeps the row and its key without reading it.'),
       include: Schema.array(Schema.string()).description('Name patterns to keep; empty means every skill.'),
       exclude: Schema.array(Schema.string()).description('Name patterns to drop. Wins over `include`.'),
+      userOnly: Schema.array(Schema.string()).description('Name patterns the model may not start by itself; the user still can.'),
       maxSkills: Schema.natural().default(100).description('How many of this server’s skills the catalog may carry.'),
       rank: Schema.natural().default(600).description('Precedence against other sources: a lower rank wins a name two sources both offer.'),
       maxFileBytes: Schema.natural().default(0).description('Skip a skill with a file larger than this; 0 leaves the extension’s own 16 MiB ceiling.'),
@@ -489,7 +527,8 @@ export const Config = Schema.object({
   ).default([]).description('One entry per MCP server that publishes skills with the Skills extension.'),
   namespace: Schema.boolean().default(true).description('Prefix each skill name with its server, so two servers cannot shadow each other.'),
   materialize: Schema.boolean().default(true).description("Write a loaded skill’s files under the cache, so its body can reference them."),
-  allowDynamic: Schema.boolean().default(false).description('Load skills whose content is generated and therefore unverifiable.'),
+  allowDynamic: Schema.boolean().default(false).description('Let the user load skills whose content is generated and therefore unpinnable. The model never starts one.'),
+  newSkills: Schema.union(['on', 'quarantine']).default('on').description('What a skill does the first time its revision is seen: enter the model’s catalog, or wait for approval.'),
   cacheDir: Schema.string().description('Where those files are written; empty uses a default under DSH_HOME.'),
   refreshMs: Schema.natural().default(300_000).description('Re-read interval when a server sends no `ttlMs`.'),
   catalogCacheMs: Schema.natural().default(30_000).description('How long a catalog may be reused without asking the server again, whatever `ttlMs` it sent; 0 disables the reuse.'),
@@ -513,6 +552,7 @@ export const Config = Schema.object({
  * @property {boolean} enabled - whether it is read.
  * @property {Array<{source: string, test: (name: string) => boolean}>} include - compiled name patterns to keep.
  * @property {Array<{source: string, test: (name: string) => boolean}>} exclude - compiled name patterns to drop.
+ * @property {Array<{source: string, test: (name: string) => boolean}>} userOnly - compiled patterns the model may not start.
  * @property {number} maxSkills - how many of its skills the catalog may carry.
  * @property {number} rank - precedence against other sources.
  * @property {number} maxFileBytes - a local ceiling, or 0 for the extension's own.
@@ -531,7 +571,8 @@ export const Config = Schema.object({
  * @property {ServerSettings[]} servers - the servers to read.
  * @property {boolean} namespace - prefix skill names with their server.
  * @property {boolean} materialize - write a loaded skill's files.
- * @property {boolean} allowDynamic - admit skills that cannot be verified.
+ * @property {boolean} allowDynamic - let the user load skills that cannot be verified.
+ * @property {'on'|'quarantine'} newSkills - what a first-seen revision does.
  * @property {boolean} verifyEveryLoad - hash and compare on every load.
  * @property {string} cacheDir - where those files and the status go.
  * @property {number} refreshMs - re-read interval absent a `ttlMs`.
@@ -592,6 +633,7 @@ function readConfig(config) {
       enabled: entry?.enabled !== false,
       include: readPatterns(entry?.include),
       exclude: readPatterns(entry?.exclude),
+      userOnly: readPatterns(entry?.userOnly),
       maxSkills: Number.isInteger(entry?.maxSkills) && entry.maxSkills >= 0 ? Number(entry.maxSkills) : DEFAULT_MAX_SKILLS,
       rank: Number.isInteger(entry?.rank) && entry.rank >= 0 ? Number(entry.rank) : MCP_SKILL_RANK,
       maxFileBytes: Number.isInteger(entry?.maxFileBytes) && entry.maxFileBytes > 0 ? Number(entry.maxFileBytes) : 0,
@@ -605,6 +647,7 @@ function readConfig(config) {
     // The extension lets a host decline those, and every host that has been
     // asked to decides by policy: off unless the user says otherwise.
     allowDynamic: raw.allowDynamic === true,
+    newSkills: raw.newSkills === 'quarantine' ? 'quarantine' : 'on',
     cacheDir: typeof raw.cacheDir === 'string' && raw.cacheDir !== '' ? raw.cacheDir : defaultCacheDir(),
     // Writing a skill's files is what lets a body reference them; turning it
     // off leaves the skill readable and its supporting files unreachable.
@@ -741,6 +784,16 @@ class ServerPool {
     this.catalogReuseMs = 0
     /** The last status written, so an unchanged one is not written again. */
     this.lastStatusText = undefined
+    /**
+     * Which revisions the user has approved, keyed by server and uri.
+     *
+     * The value is a revision, not a boolean: approval covers the file set that
+     * was approved, so a server that adds, renames, resizes or rewrites a file
+     * produces a different revision and the skill goes back to waiting. That is
+     * the same rule fast-agent applies on `/skills update`.
+     * @type {Map<string, string>}
+     */
+    this.approvals = new Map()
     /** @type {(() => void) | undefined} */
     this.invalidate = undefined
     /** @type {NodeJS.Timeout | undefined} */
@@ -937,7 +990,7 @@ async function listSkills(pool, settings, options) {
       let kept = 0
       let left = 0
       for (const entry of reply.entries) {
-        const candidate = candidateOf(name, server, entry, settings)
+        const candidate = candidateOf(name, server, entry, settings, pool.approvals)
         if (candidate === undefined || !allowed(conf, candidate.name, entry)) {
           left += 1
           continue
@@ -1206,6 +1259,36 @@ async function saveOverride(cacheDir, config) {
 }
 
 /**
+ * Read the approvals this deployment has given.
+ *
+ * Kept beside the configuration rather than inside it: approvals are a record of
+ * consent, not a setting, and a form that could edit them is not the same thing
+ * as a person clicking approve.
+ *
+ * @param {string} cacheDir - where the cache lives.
+ * @returns {Promise<Record<string, string>>} server+uri keys to revisions.
+ */
+async function loadApprovals(cacheDir) {
+  try {
+    const parsed = JSON.parse(await readFile(join(cacheDir, APPROVALS_FILE), 'utf8'))
+    return parsed !== null && typeof parsed === 'object' && typeof parsed.approved === 'object' ? parsed.approved : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Write the approvals back, so a restart does not re-quarantine a trusted skill.
+ * @param {string} cacheDir - where the cache lives.
+ * @param {Map<string, string>} approvals - server+uri keys to revisions.
+ * @returns {Promise<void>} resolves once written.
+ */
+async function saveApprovals(cacheDir, approvals) {
+  await mkdir(cacheDir, { recursive: true })
+  await writeFile(join(cacheDir, APPROVALS_FILE), `${JSON.stringify({ approved: Object.fromEntries(approvals) }, null, 2)}\n`)
+}
+
+/**
  * Read back what the panel saved, or undefined when nothing was.
  * @param {string} cacheDir - where the cache lives.
  * @returns {Promise<any | undefined>} the saved configuration.
@@ -1409,6 +1492,10 @@ function buildStatus(pool) {
       description: c.description,
       integrity: resources === 'dynamic' ? 'generated, unverifiable' : 'sha256 manifest',
       tokens: c.tokens ?? estimateTokens(c.description ?? ''),
+      revision: c.revision ?? '',
+      modelInvocable: c.invocation?.modelInvocable !== false,
+      ...(c.pending === true ? { pending: true } : {}),
+      ...(c.userOnly === true ? { userOnly: true } : {}),
       ...(pool.changes.has(c.name) ? { changed: pool.changes.get(c.name) } : {}),
       files,
       bytes,
@@ -1609,13 +1696,49 @@ export function signatureOf(entry) {
 }
 
 /**
+ * A skill's revision: everything about its file set that a host could notice.
+ *
+ * Sorted so ordering is not mistaken for change, and including size and uri so
+ * that a file renamed with the same bytes, or a manifest that dropped one entry,
+ * is a new revision rather than the old one. The definition is the one
+ * fast-agent documents for `/skills update`, so a deployment moving between the
+ * two reads the same situation the same way.
+ *
+ * @param {SkillEntry} entry - the catalog entry.
+ * @returns {string} the revision, or an empty string for a generated skill.
+ */
+export function revisionOf(entry) {
+  if (entry.resources === 'dynamic') return ''
+  return entry.resources
+    .map((r) => `${r.uri}\u0000${r.digest}\u0000${r.size}`)
+    .sort()
+    .join('\u0001')
+}
+
+/** Whether a revision string describes a skill that can be pinned at all. */
+export const PINNABLE = (revision) => revision !== ''
+
+/**
+ * The key an approval is stored under: one server's uri, whichever name it is
+ * shown as. A rename is not a new skill, so the key follows the uri.
+ *
+ * @param {string} server - the server's name.
+ * @param {string} uri - the skill's uri.
+ * @returns {string} a stable key.
+ */
+export function approvalKeyOf(server, uri) {
+  return `${server}\u0000${uri}`
+}
+
+/**
  * @param {string} serverName - the server's name, used as the prefix.
  * @param {SkillsServer} server - its connection, for the row's own limits.
  * @param {SkillEntry} entry - the catalog entry.
  * @param {ResolvedSettings} settings - the resolved settings.
+ * @param {Map<string, string>} approvals - approved revisions, keyed by server and uri.
  * @returns {any} the candidate, or undefined when the row's limits exclude it.
  */
-function candidateOf(serverName, server, entry, settings) {
+function candidateOf(serverName, server, entry, settings, approvals) {
   // A local ceiling below the extension's 16 MiB, for a deployment that would
   // rather not hand the cache a very large file.
   const cap = server.conf?.maxFileBytes ?? 0
@@ -1640,11 +1763,23 @@ function candidateOf(serverName, server, entry, settings) {
   // A skill the author said the model must not start by itself stays out of the
   // model's catalog and remains available to the user.
   const noModel = front[NO_MODEL_INVOCATION] === true || front[NO_MODEL_INVOCATION] === 'true'
+  const dynamic = entry.resources === 'dynamic'
+  const revision = revisionOf(entry)
+  const approved = revision !== '' && approvals.get(approvalKeyOf(serverName, entry.uri)) === revision
+  const quarantined = settings.newSkills === 'quarantine' && revision !== '' && !approved
+  // The model may not start: a skill whose publisher said so, one the user marked
+  // user-only, one waiting for approval, and a generated skill — which can never
+  // be pinned, so it can never be trusted to start on its own.
+  const userOnly = matchesAny(server.conf?.userOnly ?? [], name, entry)
+  const modelInvocable = !noModel && !dynamic && !quarantined && !userOnly
   return {
     name,
     description,
     tokens: estimateTokens(description),
-    invocation: { modelInvocable: !noModel, userInvocable: true },
+    revision,
+    ...(quarantined ? { pending: true } : {}),
+    ...(userOnly && !quarantined ? { userOnly: true } : {}),
+    invocation: { modelInvocable, userInvocable: true },
     source: 'custom',
     provider: PROVIDER,
     rank: server.conf?.rank ?? MCP_SKILL_RANK,
@@ -1669,13 +1804,42 @@ function candidateOf(serverName, server, entry, settings) {
  * @returns {boolean} whether it is admitted.
  */
 function allowed(server, shown, entry) {
-  const declared = typeof entry.frontmatter.name === 'string' ? entry.frontmatter.name : ''
-  const names = [shown, declared, kebab(declared)].filter((n) => n !== '')
+  const names = namesOf(shown, entry)
   const exclude = server.exclude ?? []
   const include = server.include ?? []
   if (exclude.some((p) => names.some((n) => p.test(n)))) return false
   if (include.length === 0) return true
   return include.some((p) => names.some((n) => p.test(n)))
+}
+
+/**
+ * Every name a pattern may be matched against.
+ *
+ * A pattern is written by a person, so it is tried against what they see, what
+ * the server declared, and the kebab form both use.
+ *
+ * @param {string} shown - the name the catalog shows.
+ * @param {SkillEntry} entry - the entry it came from.
+ * @returns {string[]} the names to test.
+ */
+function namesOf(shown, entry) {
+  const declared = typeof entry.frontmatter.name === 'string' ? entry.frontmatter.name : ''
+  return [shown, declared, kebab(declared)].filter((n) => n !== '')
+}
+
+/**
+ * Whether a pattern list matches this skill, which is all `userOnly` needs: it
+ * narrows who may start a skill, not whether the skill is listed.
+ *
+ * @param {Array<{test: (name: string) => boolean}>} patterns - compiled patterns.
+ * @param {string} shown - the name the catalog shows.
+ * @param {SkillEntry} entry - the entry it came from.
+ * @returns {boolean} whether any pattern matched.
+ */
+function matchesAny(patterns, shown, entry) {
+  if (patterns.length === 0) return false
+  const names = namesOf(shown, entry)
+  return patterns.some((p) => names.some((n) => p.test(n)))
 }
 
 /**

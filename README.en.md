@@ -78,7 +78,8 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 | `verifyEveryLoad` | `true` | Hash and compare on every load. Off verifies a version once and trusts it afterwards |
 | `namespace` | `true` | Prefix skill names with their server, so two servers cannot shadow each other |
 | `materialize` | `true` | Write a loaded skill's files under the cache, so its body can reference them |
-| `allowDynamic` | `false` | Load skills whose content is generated and therefore unverifiable |
+| `allowDynamic` | `false` | Let the **user** load a generated skill; the model never starts one |
+| `newSkills` | `'on'` | What a first-seen revision does: `on` enters the catalog, `quarantine` waits for approval |
 | `cacheDir` | `$DSH_HOME/mcp-skill-cache` | Where those files go; a temporary directory without a profile |
 | `refreshMs` | `300000` | Re-read interval when a server sends no `ttlMs` |
 | `catalogCacheMs` | `30000` | The longest a catalog is reused without asking again; `0` disables reuse. **The lower of this and the server's `ttlMs`** |
@@ -98,6 +99,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 | `headers` | — | Sent with every request, such as a gateway key |
 | `enabled` | `true` | `false` keeps the row and its key without reading it |
 | `include` / `exclude` | — | Name patterns, `*` matching any run; matched against the shown and the published name; `exclude` wins |
+| `userOnly` | — | Name patterns the model may not start; the user still can |
 | `maxSkills` | `100` | How many of this server's skills the catalog may carry |
 | `rank` | `600` | Name precedence: of two sources offering one name, the lower rank wins |
 | `maxFileBytes` | `0` | Skip a skill with a file larger than this; `0` uses the specification's 16 MiB |
@@ -113,6 +115,13 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 - Re-reads when the server's `ttlMs` is up; the panel can re-read on demand, or load one skill at a time.
 - A listing may be partial, so **a known URI is enough to load one**, whether or not it was listed.
 - Speaks Streamable HTTP or stdio; the official MCP client SDK negotiates the era (`2026-07-28`, falling back to the handshake).
+
+### ✅ Consent
+
+- **A new skill can arrive quarantined** (`newSkills: 'quarantine'`): it appears in the catalog, but the model has no way to start it until you approve it. Deliberately not a modal — a prompt during a task is worse than a marker in a list.
+- **Approval binds to a revision, not to a name.** A revision covers every file's uri, digest and size, sorted, so a server adding, removing, renaming or rewriting any file makes the old approval inapplicable and the skill returns to pending. Verified end to end: approve one skill, change a byte on the server, and it is pending again.
+- Approvals live in `approvals.json` beside the configuration. Re-quarantining everything on restart would train people to approve without reading.
+- **A generated skill is never model-invocable**: it has no revision, so nothing can be bound to it. `allowDynamic` means the user may load one, not that the model may start one.
 
 ### 🛡 Integrity
 

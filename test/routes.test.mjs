@@ -338,3 +338,22 @@ describe('pulling every skill of a server', () => {
     assert.match(res.json.results[0].error, /no such server/)
   })
 })
+
+describe('approving a revision', () => {
+  let cacheDir
+  before(async () => { cacheDir = await mkdtemp(join(tmpdir(), 'dsh-routes-')) })
+  after(async () => { await rm(cacheDir, { recursive: true, force: true }) })
+
+  it('refuses to approve a skill it cannot see', async () => {
+    await activate({ servers: [], cacheDir })
+    const res = await call(ACT, { method: 'POST', body: { action: 'approve', name: 'nope' } })
+    assert.equal(res.status, 404)
+    assert.match(res.json.error, /nope/)
+  })
+
+  it('says so when there is nothing to approve', async () => {
+    await activate({ servers: [], cacheDir })
+    const res = await call(ACT, { method: 'POST', body: { action: 'revoke', name: 'nope' } })
+    assert.equal(res.status, 404)
+  })
+})
