@@ -26,6 +26,9 @@ jobs:
       - name: Install
         run: npm ci --ignore-scripts
 
+      - name: Workflow shapes
+        run: node scripts/check-workflows.mjs
+
       - name: Syntax
         run: |
           node --check index.js
@@ -46,7 +49,6 @@ jobs:
 
       - name: Render the settings page
         run: npm run test:render
-        run: npm run test:coverage
 
       - name: The bundle loads and declares its schema
         run: |
