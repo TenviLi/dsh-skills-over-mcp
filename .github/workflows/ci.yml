@@ -69,6 +69,6 @@ jobs:
       - name: Package contents
         run: |
           npm pack --dry-run 2>&1 | tee /tmp/pack.txt
-          for f in index.js mcp.js audit.js client.js cordis.patch.yml locale/en.json locale/zh.json; do
+          for f in index.js mcp.js audit.js lib/client.js cordis.patch.yml locale/en.json locale/zh.json; do
             grep -q " $f" /tmp/pack.txt || { echo "missing from tarball: $f"; exit 1; }
           done
