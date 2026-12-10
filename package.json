@@ -1,18 +1,17 @@
 {
   "name": "dsh-skills-over-mcp",
-  "version": "1.8.0",
+  "version": "2.0.0",
   "type": "module",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
-    "./client": "./client.js"
+    "./client": "./lib/client.js"
   },
   "files": [
     "index.js",
     "audit.js",
     "mcp.js",
-    "client.js",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
@@ -21,7 +20,7 @@
     "README.md",
     "README.en.md",
     "CHANGELOG.md",
-    "docs"
+    "lib"
   ],
   "dsh": {
     "bundle": {
@@ -70,14 +69,26 @@
     "test:watch": "node --test --watch test/*.test.mjs",
     "test:coverage": "node --test --experimental-test-coverage test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test && npm run build && npm run test:render",
+    "build": "tsdown",
+    "test:render": "vitest run",
+    "prepare": "tsdown"
   },
   "engines": {
     "node": ">=22",
     "dsh": ">=0.2.0-rc.1"
   },
   "devDependencies": {
+    "@babel/generator": "^7.29.17",
+    "@babel/parser": "^7.29.18",
+    "@babel/traverse": "^7.29.18",
+    "@babel/types": "^7.29.18",
     "@types/node": "^22.20.7",
-    "typescript": "^5.9.3"
+    "jsdom": "^25.0.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tsdown": "^0.22.14",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
   }
 }

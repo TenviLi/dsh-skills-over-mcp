@@ -39,7 +39,30 @@ export default defineConfig({
 2. **`format: 'cjs'`**，因为宿主的 module loader 期待一个 `factory(require)`，而 `require` 由 shell 注入。
 3. **React 必须是 external**，否则会和宿主的 React 变成两份实例，hooks 立刻报错。
 
-## 为什么还没有引入
+## 已引入（2.0.0）
+
+浏览器半边现在是 `src/client/index.jsx`，由 **tsdown（rolldown）** 打成 `lib/client.js`：
+
+- `package.json` 的 `exports["./client"]` 指向 `lib/client.js`
+- `files` 里包含 `lib`（本地是 link 安装，产物必须存在于工作区）
+- `npm run build` = `tsdown`，`prepare` 也在装依赖时跑
+- CI 顺序：**build → typecheck → node 测试 → 渲染测试**
+
+JSX 用 automatic 运行时（`react/jsx-runtime`），所以它和 `react` 一样必须是 external——宿主的模块表里这两项都是 seed entry。渲染测试的 harness 也照此提供，否则会立刻以 `unexpected require: react/jsx-runtime` 失败。
+
+### 迁移怎么做的
+
+不是手抄 2000 行。`scripts/to-jsx.mjs` 用 Babel 做**一次性**转换，规则极简：
+
+```
+h(Tag, props, ...children)  →  <Tag {...props}>children</Tag>
+```
+
+props **整体保留为 spread**（`{...{...BOX, marginTop: 10}}`），因为那正是调用时的语义——不重写成属性、不重排、不美化。唯一需要自底向上遍历的原因：`.map()` 回调里的 `h()` 不是父调用的直接子节点，先序 + skip 会漏掉它们（第一次只转了 18 个，改成后序才转完 206 个）。
+
+转换脚本运行一次、结果进 git，所以之后的改动是普通的 JSX 编辑，不需要再生成。
+
+## 迁移之前的情况（历史）
 
 三个条件缺一不可，目前只满足两个半：
 

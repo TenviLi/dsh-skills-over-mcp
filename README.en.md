@@ -214,10 +214,12 @@ DELETE /api/dsh-skills-over-mcp/cache  ?server=&skill= one, a server, or all
 ## Development
 
 ```bash
-npm install            # dependencies
-npm test               # node --test, 68 checks
+npm install            # dependencies (prepare builds the browser half)
+npm run build          # tsdown: src/client/index.jsx → lib/client.js
+npm test               # node --test, 97 checks
 npm run test:watch     # while editing
 npm run test:coverage  # Node's own coverage, no extra dependency
+npm run test:render    # vitest + jsdom: mounts the settings page
 ```
 
 Tests run on Node's built-in `node --test` rather than vitest: the plugin is plain JavaScript with no build, and `node --test` already gives grouping, `--watch` and `--experimental-test-coverage`.
@@ -246,7 +248,9 @@ Layout:
 | `index.js` | Host half: skill provider, materialization, status/config/act routes, `Config` schema |
 | `mcp.js` | The official MCP client, plus the SHA-256 / size / frontmatter check |
 | `audit.js` | The audit log: ring buffer, redaction, JSONL mirror |
-| `client.js` | Browser half: the settings page (audit panel and forms) |
+| `src/client/index.jsx` | The browser half's source (JSX): three tabs, audit panel, forms |
+| `lib/client.js` | The built artifact `exports["./client"]` points at |
+| `scripts/to-jsx.mjs` | The one-off `h()` → JSX conversion, kept for the record |
 | `docs/DETAIL.md` | The detail page shown in Plugin Manager |
 | `test/*.test.mjs` | `node --test` cases, including the in-process fake server |
 

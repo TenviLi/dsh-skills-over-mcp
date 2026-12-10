@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.0
+
+A major version because the browser half changed shape: it is JSX, built by tsdown (rolldown), and the artifact is now `lib/client.js`.
+
+- **A render test suite, and the blank page it found.** `vitest` + `jsdom` mount the actual settings section, with `react` resolved the way the shell resolves it. Eight cases: the three tabs and their counts, the catalog cost bar, the server and skill rows, switching tabs, the empty state, and a malformed payload that must degrade rather than vanish.
+- **The white screen's cause.** `ServerCard` called `t(...)` while never declaring it — an edit had removed the line that did. It rendered fine with no servers and threw the moment data arrived, which is exactly the reported symptom: click refresh, page goes blank. Fixed, and the render suite now fails if it comes back.
+- **JSX migration.** `scripts/to-jsx.mjs` converted 206 `h()` calls in one pass: `h(Tag, props, ...children)` becomes `<Tag {...props}>children</Tag>`, with props kept as one spread so the transform could not reinterpret a prop. It runs once; the result is committed and reviewed like any other source. The traversal is post-order because `.map()` callbacks are not direct children — the first attempt converted 18 calls and left the rest.
+- **The build.** `tsdown` emits CJS with the `__ModuleLoader__` factory wrapper, React and `react/jsx-runtime` external (the shell's module table carries both). `exports["./client"]` points at `lib/client.js`; CI builds before typechecking and testing.
+- `tsc --checkJs` still covers the three host files at zero errors. The browser half is not in it: its noise was `createElement` overloads, and that is now gone with the JSX — the render suite is what proves it instead.
+
+## 1.8.0
 ## 1.8.0
 
 - **`tsc --checkJs` over the three host files, at zero errors**, plus `docs/TOOLING.md` recording what the mature plugins in this ecosystem actually use and why the browser half is not bundled yet.

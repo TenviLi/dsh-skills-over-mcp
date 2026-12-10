@@ -220,10 +220,12 @@ curl -s 'localhost:PORT/api/dsh-skills-over-mcp/log?level=warn&limit=50' | jq -r
 ## 开发
 
 ```bash
-npm install            # 依赖
-npm test               # node --test，68 项
+npm install            # 依赖（prepare 会构建浏览器半边）
+npm run build          # tsdown：src/client/index.jsx → lib/client.js
+npm test               # node --test，97 项
 npm run test:watch     # 改代码时
 npm run test:coverage  # node 自带的覆盖率，无额外依赖
+npm run test:render    # vitest + jsdom：真的把设置页渲染出来
 ```
 
 测试用 Node 自带的 `node --test`，不装 vitest：插件是纯 JS 零构建，`node --test` 已经给了分组、`--watch` 和 `--experimental-test-coverage`。
@@ -252,7 +254,9 @@ npm run test:coverage  # node 自带的覆盖率，无额外依赖
 | `index.js` | 宿主半边：技能提供者、物化、状态/配置/动作路由、`Config` schema |
 | `mcp.js` | 官方 MCP 客户端封装 + SHA-256 / size / frontmatter 校验 |
 | `audit.js` | 审计日志：环形缓冲、脱敏、JSONL |
-| `client.js` | 浏览器半边：设置页（审计面板 + 表单） |
+| `src/client/index.jsx` | 浏览器半边源码（JSX）：三个 Tab、审计面板、表单 |
+| `lib/client.js` | 构建产物，`exports["./client"]` 指向它 |
+| `scripts/to-jsx.mjs` | 一次性的 `h()` → JSX 转换（已跑完，留作记录） |
 | `docs/DETAIL.md` | 插件管理器里的详情页 |
 | `test/*.test.mjs` | `node --test` 用例，含进程内假服务器 |
 
