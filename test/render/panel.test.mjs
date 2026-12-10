@@ -72,6 +72,22 @@ describe('the settings section', () => {
     expect(text).toContain('cacheTitle')
   })
 
+  it('points an empty install at the tab that holds the form', async () => {
+    const empty = baseStatus()
+    empty.servers = []
+    empty.totals = { servers: 0, enabled: 0, skills: 0, loads: 0, refusals: 0, files: 0, bytes: 0 }
+    empty.catalogBudget = { tokens: 0, unused: 0, changed: 0 }
+    mounted = await mountPanel({ status: empty })
+    const cta = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'noServersCta')
+    expect(cta).toBeTruthy()
+    cta.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await Promise.resolve()
+    // The Configure tab is selected and its form is on screen.
+    const selected = [...mounted.container.querySelectorAll('[role="tab"]')].map((t) => t.getAttribute('aria-selected'))
+    expect(selected).toEqual(['false', 'true', 'false'])
+    expect(mounted.container.textContent).toContain('serversSection')
+  })
+
   it('names an empty install rather than showing nothing', async () => {
     const empty = baseStatus()
     empty.servers = []

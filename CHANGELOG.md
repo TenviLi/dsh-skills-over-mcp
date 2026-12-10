@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1
+
+- The empty state said "add one below", which stopped being true when the form moved to its own tab. It now says where the form is and carries a button that switches to it.
+- The render suite grew a case for that jump, since a hint that points at the wrong place is exactly the kind of thing only a rendered page shows.
+
+
 ## 2.0.0
 
 A major version because the browser half changed shape: it is JSX, built by tsdown (rolldown), and the artifact is now `lib/client.js`.

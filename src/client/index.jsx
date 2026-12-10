@@ -17,7 +17,8 @@ const DICT = {
     loads: '加载次数',
     refused: '被拒次数',
     noServers: '还没有服务器。',
-    noServersHint: '在下面添加：走 Streamable HTTP 的填 url，走 stdio 的填 command。',
+    noServersCta: '去配置页添加',
+    noServersHint: '在「配置」页添加：走 Streamable HTTP 的填 url，走 stdio 的填 command。',
     configure: '服务器',
     behaviour: '行为',
     add: '+ 添加服务器',
@@ -131,7 +132,8 @@ const EN = {
   loads: 'loads',
   refused: 'refused',
   noServers: 'No servers yet.',
-  noServersHint: 'Add one below: a url for Streamable HTTP, or a command for stdio.',
+  noServersCta: 'Add one on Configure',
+  noServersHint: 'Add one on the Configure tab: a url for Streamable HTTP, or a command for stdio.',
   configure: 'Servers',
   behaviour: 'Behaviour',
   add: '+ Add server',
@@ -1622,7 +1624,18 @@ function Panel(props) {
           opacity: 0.75,
           margin: '4px 0 0'
         }
-      }}>{t('noServersHint')}</p>}</div> : data.servers.map(server => <ServerCard {...{
+      }}>{t('noServersHint')}</p>}{<button {...{
+        type: 'button',
+        // The form lives on the Configure tab now, so the empty state points
+        // there instead of describing where it used to be.
+        onClick: () => setTab('config'),
+        style: {
+          marginTop: 8,
+          fontSize: 12,
+          padding: '3px 12px',
+          cursor: 'pointer'
+        }
+      }}>{t('noServersCta')}</button>}</div> : data.servers.map(server => <ServerCard {...{
       key: server.name,
       server,
       onTest: name => void act('verify', name),
