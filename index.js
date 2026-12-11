@@ -35,6 +35,7 @@ const PROVIDER = 'mcp'
 const STATUS_PATH = '/api/dsh-skills-over-mcp/status'
 const LOG_PATH = '/api/dsh-skills-over-mcp/log'
 const CACHE_PATH = '/api/dsh-skills-over-mcp/cache'
+const SKILL_PATH = '/api/dsh-skills-over-mcp/skill'
 /** The approvals file, beside the configuration the panel saves. */
 const APPROVALS_FILE = 'approvals.json'
 
@@ -288,6 +289,13 @@ export async function apply(ctx, config) {
             return
           }
           if (action === 'pull') {
+            if (pool.settings.allowPrefetch !== true) {
+              send(res, 403, {
+                ok: false,
+                error: 'prefetch is off: SEP-2640 requires a host not to retrieve a skill\'s files ahead of need, so this action must be enabled deliberately',
+              })
+              return
+            }
             // Loading every skill of a server now, rather than when it is first
             // used: the files land in the cache checked, so the first real use
             // does not pay for the network.
@@ -341,6 +349,18 @@ export async function apply(ctx, config) {
             }
             for (const candidate of chosen) {
               pool.reviewed.set(approvalKeyOf(candidate.locator.server, candidate.locator.entry.uri), candidate.revision)
+              // Keep the body as it is at the moment of reading: that is the
+              // baseline a later change is compared against, and the only way
+              // to answer "what did I actually approve".
+              const row = pool.servers.get(candidate.locator.server)
+              if (row !== undefined) {
+                const bytes = await row.readResource(candidate.locator.entry.uri).catch(() => undefined)
+                if (bytes !== undefined) {
+                  const entry = new SkillEntry(candidate.locator.entry)
+                  const checked = verifyEntry(entry, bytes)
+                  if (checked.ok) await writeSnapshot(pool, candidate.locator.server, candidate.name, checked.body).catch(() => {})
+                }
+              }
             }
             await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following, pool.reviewed)
             pool.note(undefined, { kind: 'config', detail: `marked ${chosen.length} skill(s) as read` })
@@ -500,6 +520,55 @@ export async function apply(ctx, config) {
       },
     }), `dsh-skills-over-mcp: POST ${ACT_PATH}`)
 
+    // Reading a skill's body for inspection. Deliberately not a load: the
+    // specification is explicit that a read arriving by another route grants no
+    // approval and opens no acting window, so this path counts no use, writes no
+    // cache, and only reports what verification found.
+    web.effect(() => web.webServer.register({
+      kind: 'exact',
+      path: SKILL_PATH,
+      handler: async (req, res) => {
+        if ((req.method ?? 'GET') !== 'GET') {
+          res.statusCode = 405
+          res.setHeader('allow', 'GET')
+          res.end()
+          return
+        }
+        const url = new URL(req.url ?? SKILL_PATH, 'http://localhost')
+        const name = url.searchParams.get('name') ?? ''
+        const candidate = pool.catalog.find((c) => c.name === name)
+        if (candidate === undefined) {
+          send(res, 404, { ok: false, error: `no skill called ${name} is in the catalog` })
+          return
+        }
+        const server = pool.servers.get(candidate.locator.server)
+        if (server === undefined) {
+          send(res, 404, { ok: false, error: `no server called ${candidate.locator.server}` })
+          return
+        }
+        try {
+          const entry = new SkillEntry(candidate.locator.entry)
+          const bytes = await server.readResource(entry.uri)
+          const checked = verifyEntry(entry, bytes)
+          if (!checked.ok) {
+            send(res, 200, { ok: false, name, error: /** @type {any} */ (checked).why, revision: candidate.revision })
+            return
+          }
+          send(res, 200, {
+            ok: true,
+            name,
+            server: candidate.locator.server,
+            uri: entry.uri,
+            revision: revisionOf(entry),
+            body: checked.body,
+            previous: await readSnapshot(pool, candidate.locator.server, candidate.name),
+          })
+        } catch (error) {
+          send(res, 400, { ok: false, error: describe(error) })
+        }
+      },
+    }), `dsh-skills-over-mcp: GET ${SKILL_PATH}`)
+
     // What the cache holds. A GET lists it; a DELETE removes one skill's
     // directory, or every one for a server, or all of them.
     web.effect(() => web.webServer.register({
@@ -628,6 +697,7 @@ export const Config = Schema.object({
   allowDynamic: Schema.boolean().default(false).description('Let the user load skills whose content is generated and therefore unpinnable. The model never starts one.'),
   newSkills: Schema.union(['trust', 'review', 'pin']).default('review').description('How much a skill’s arrival and later changes are gated: trust never gates, review marks for later reading, pin waits for approval of each revision.'),
   maxSkillBytes: Schema.natural().default(65_536).description('Refuse to load a skill whose body is larger than this; the body goes straight into the context.'),
+  allowPrefetch: Schema.boolean().default(false).description('Offer the prefetch action. It retrieves files ahead of need, which SEP-2640 forbids of a host; it is only usable when you turn it on deliberately.'),
   cacheMaxBytes: Schema.natural().default(268_435_456).description('How large the materialized cache may grow before the least recently used skill is dropped; 0 keeps it unbounded.'),
   cacheDir: Schema.string().description('Where those files are written; empty uses a default under DSH_HOME.'),
   refreshMs: Schema.natural().default(300_000).description('Re-read interval when a server sends no `ttlMs`.'),
@@ -675,6 +745,7 @@ export const Config = Schema.object({
  * @property {'trust'|'review'|'pin'} newSkills - how much arrival and change are gated.
  * @property {number} maxSkillBytes - the largest body that may enter the context.
  * @property {number} cacheMaxBytes - how large the materialized cache may grow; 0 is unbounded.
+ * @property {boolean} allowPrefetch - whether the prefetch action is offered at all.
  * @property {boolean} verifyEveryLoad - hash and compare on every load.
  * @property {string} cacheDir - where those files and the status go.
  * @property {number} refreshMs - re-read interval absent a `ttlMs`.
@@ -770,6 +841,7 @@ function readConfig(config) {
     allowDynamic: raw.allowDynamic === true,
     newSkills: normalizePolicy(raw.newSkills),
     maxSkillBytes: Number.isInteger(raw.maxSkillBytes) && raw.maxSkillBytes > 0 ? Number(raw.maxSkillBytes) : 65_536,
+    allowPrefetch: raw.allowPrefetch === true,
     cacheMaxBytes: Number.isInteger(raw.cacheMaxBytes) && raw.cacheMaxBytes >= 0 ? Number(raw.cacheMaxBytes) : 268_435_456,
     cacheDir: typeof raw.cacheDir === 'string' && raw.cacheDir !== '' ? raw.cacheDir : defaultCacheDir(),
     // Writing a skill's files is what lets a body reference them; turning it
@@ -967,6 +1039,9 @@ class ServerPool {
      * @type {number | undefined}
      */
     this.cacheBytes = undefined
+    /** When the cache last matched the catalog file-for-file. */
+    /** @type {string | undefined} */
+    this.cacheVerifiedAt = undefined
     /** @type {(() => void) | undefined} */
     this.invalidate = undefined
     /** @type {NodeJS.Timeout | undefined} */
@@ -1481,6 +1556,52 @@ async function saveOverride(cacheDir, config) {
   await writeFile(join(cacheDir, OVERRIDE_FILE), `${JSON.stringify(config, null, 2)}\n`)
 }
 
+/** Where the bodies of reviewed revisions are kept, beside the approvals. */
+const SNAPSHOT_DIR = 'reviewed-bodies'
+
+/**
+ * Where one reviewed body lives. The name is sanitised because a skill name is
+ * host-namespaced but not a path.
+ * @param {string} cacheDir - the cache root.
+ * @param {string} server - the server's label.
+ * @param {string} name - the shown skill name.
+ * @returns {string} the file path.
+ */
+function snapshotPath(cacheDir, server, name) {
+  return join(cacheDir, SNAPSHOT_DIR, server, `${name.replace(/[^a-zA-Z0-9._-]+/g, '_')}.md`)
+}
+
+/**
+ * Read the body that was current when this skill was last marked read.
+ * @param {ServerPool} pool - holds the cache root.
+ * @param {string} server - the server's label.
+ * @param {string} name - the shown skill name.
+ * @returns {Promise<string | undefined>} the old body, when there is one.
+ */
+async function readSnapshot(pool, server, name) {
+  try {
+    return await readFile(snapshotPath(pool.settings.cacheDir, server, name), 'utf8')
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Keep the body a person just read, so a later change can be shown as a diff.
+ * @param {ServerPool} pool - holds the cache root.
+ * @param {string} server - the server's label.
+ * @param {string} name - the shown skill name.
+ * @param {string} body - the text to keep.
+ * @returns {Promise<void>} resolves whether or not it was written.
+ */
+async function writeSnapshot(pool, server, name, body) {
+  const target = snapshotPath(pool.settings.cacheDir, server, name)
+  await mkdir(dirname(target), { recursive: true })
+  await chmod(target, 0o600).catch(() => {})
+  await writeFile(target, body)
+  await chmod(target, 0o400).catch(() => {})
+}
+
 /**
  * Read the approvals this deployment has given.
  *
@@ -1816,6 +1937,10 @@ function buildStatus(pool) {
       era: server.client === undefined ? undefined : server.protocolVersion,
       skillsExtension: server.servesSkills,
       directoryRead: server.readsDirectories,
+      // Declared but not exercised: the extension makes it optional, and
+      // materialization already lets the model list a directory with ordinary
+      // file tools. Recorded so the gap is visible rather than implied.
+      directoryReadUnused: server.readsDirectories === true,
       ...(pool.errors.has(name) ? { error: pool.errors.get(name) } : {}),
       pending: skills.filter((k) => k.pending === true).length,
       unreviewed: skills.filter((k) => k.unreviewed === true).length,
@@ -1848,9 +1973,15 @@ function buildStatus(pool) {
     // What the catalog costs the model, which is the number a user can act on:
     // every description here is carried on every request.
     policy: pool.settings.newSkills,
+    allowPrefetch: pool.settings.allowPrefetch === true,
     cache: {
       bytes: pool.cacheBytes,
       max: pool.settings.cacheMaxBytes,
+      // Every load re-hashes each cached file against the entry, so this is the
+      // time of the last proof that the cache matches the catalog. It is the
+      // strongest statement available while the reader is the model's own file
+      // tool rather than this plugin.
+      verifiedAt: pool.cacheVerifiedAt,
     },
     catalogBudget: {
       tokens: servers.reduce((n, s) => n + s.skills.reduce((m, k) => m + (k.tokens ?? 0), 0), 0),
@@ -1989,6 +2120,7 @@ async function materialize(pool, server, entry, shown, signal) {
   }
   // The directory's mtime is the LRU clock: cheap, and it survives a restart.
   if (written > 0) await utimes(root, new Date(), new Date()).catch(() => {})
+  pool.cacheVerifiedAt = new Date().toISOString()
   // After a write the running total is no longer trustworthy — files that
   // already matched were skipped, so the delta is not the whole skill. Mark it
   // unknown rather than report a number that is quietly wrong; the cache route

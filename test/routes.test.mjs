@@ -323,8 +323,17 @@ describe('pulling every skill of a server', () => {
   before(async () => { cacheDir = await mkdtemp(join(tmpdir(), 'dsh-routes-')) })
   after(async () => { await rm(cacheDir, { recursive: true, force: true }) })
 
-  it('answers with what it pulled and what the cache now holds', async () => {
+  it('refuses to prefetch unless it was turned on deliberately', async () => {
+    // SEP-2640 requires a host not to retrieve files ahead of need, so the
+    // action exists only behind an opt-in.
     await activate({ servers: [], cacheDir })
+    const res = await call(ACT, { method: 'POST', body: { action: 'pull' } })
+    assert.equal(res.status, 403)
+    assert.match(res.json.error, /ahead of need/)
+  })
+
+  it('answers with what it pulled and what the cache now holds', async () => {
+    await activate({ servers: [], cacheDir, allowPrefetch: true })
     const res = await call(ACT, { method: 'POST', body: { action: 'pull' } })
     assert.equal(res.status, 200, res.json?.error)
     assert.deepEqual(res.json.results, [])
@@ -332,7 +341,7 @@ describe('pulling every skill of a server', () => {
   })
 
   it('reports a named server that does not exist', async () => {
-    await activate({ servers: [], cacheDir })
+    await activate({ servers: [], cacheDir, allowPrefetch: true })
     const res = await call(ACT, { method: 'POST', body: { action: 'pull', name: 'nope' } })
     assert.equal(res.json.results[0].ok, false)
     assert.match(res.json.results[0].error, /no such server/)

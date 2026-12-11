@@ -171,6 +171,7 @@ A change is a **reading record**, not a gate: the panel shows how many revisions
 - **Content-change detection**: the digest signature of each skill is remembered, so a server rewriting one shows as `● changed` with the previous and current digest, and is written to the audit log. The baseline is in memory, so a restart rebuilds it rather than reporting everything as changed.
 - **Pull**: fetch every skill of a server (or of all of them) into the cache, checked, so a first real use does not wait on the network.
 - **The cache has a ceiling, with LRU eviction**: room is made before writing, oldest mtime first — touched on every write, and it survives a restart. Eviction is always safe because a materialized skill is derived: the body is read from the server on every load. A skill larger than the whole budget is not written but still loads, since the body is what the model needs. A large catalog costs nothing until a skill is used, because files are written on load.
+- **Read the body**: each skill row has "View body" — read-only, because the content belongs to a server and an editor would imply an ownership the user does not have. It goes through the same verification and shows a **line diff against the last reviewed revision**. Without it there is nothing to judge.
 - **The cache, listed**: what has been materialized, with its file count, size and write time, removable one at a time or wholesale — removing one leaves the catalog alone, and the next load fetches it again.
 - **A connectivity probe**: one click times reaching each server and a `skills/list` round trip, kept on its card, with the last twenty samples. A catalog says what a server published; a probe says whether it is healthy **now**.
 - **Loads, last load and refusals** per skill.
@@ -226,7 +227,7 @@ DELETE /api/dsh-skills-over-mcp/cache  ?server=&skill= one, a server, or all
 
 ## Conformance
 
-Checked against the 54 host obligations in SEP-2640: **46 met, 6 partial, 2 not met**, with the evidence and the two failures written out — [docs/CONFORMANCE.md](docs/CONFORMANCE.md).
+Checked against the 54 host obligations in SEP-2640: **50 met, 4 partial, 2 not met**, with the evidence and the two failures written out — [docs/CONFORMANCE.md](docs/CONFORMANCE.md).
 
 ## Limits
 

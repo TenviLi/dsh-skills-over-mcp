@@ -1,5 +1,7 @@
 import React from 'react'
 
+import { diffLines, diffSummary } from './diff.js'
+
 const NS = 'dsh-skills-over-mcp';
 const DICT = {
   zh: {
@@ -9,7 +11,9 @@ const DICT = {
     reread: '重新读取目录',
     rereadHint: '让服务器重新枚举一次技能清单（会发一次 skills/list）。目录没更新时用它。',
     refreshHint: '只重新读本页的数字，不联系服务器。',
-    pullHint: '把已列出的技能文件提前下载到缓存，首次使用时不用再等网络。不改变目录。',
+    pullHint: '把已列出的技能文件提前下载到缓存。**注意：SEP-2640 禁止宿主提前取文件**，所以这个动作需要先在配置里打开 allowPrefetch。',
+    prefetchForbidden: '预取默认关闭：规范要求宿主不得提前取文件。在「高级」里打开 allowPrefetch 才可用。',
+    directoryReadUnused: '服务器支持目录读（未使用）',
     serversOn: '在线服务器',
     skills: '技能',
     files: '文件',
@@ -81,6 +85,13 @@ const DICT = {
     unreviewed: '未阅',
     reviewBanner: '项有变化',
     newBanner: '项新增',
+    viewBody: '查看正文',
+    bodyTitle: '正文',
+    bodyLoading: '读取中…',
+    bodyRefused: '这个版本没通过校验，不显示内容',
+    bodyPrev: '与上次已阅版本的差异',
+    bodyNoPrev: '还没有已阅的版本可比对。标记已阅后会保存当时的内容，之后改动能逐行对比。',
+    bodyLines: '行',
     markRead: '标记已阅',
     markReadAll: '全部标记已阅',
     markReadHint: '记录你「看过这个版本」。不改任何行为，只让计数归零——它是一份阅读记录，不是闸门。',
@@ -225,6 +236,7 @@ const CONFIG_PATH = '/api/dsh-skills-over-mcp/config';
 const ACT_PATH = '/api/dsh-skills-over-mcp/act';
 const LOG_PATH = '/api/dsh-skills-over-mcp/log';
 const CACHE_PATH = '/api/dsh-skills-over-mcp/cache';
+const SKILL_PATH = '/api/dsh-skills-over-mcp/skill';
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
 const LINE = '1px solid color-mix(in srgb, currentColor 14%, transparent)';
 const BOX = {
@@ -302,6 +314,73 @@ function FileTable(props) {
           }
         }}>{f.digest}</span>}</Muted>}</div>)}</div>;
 }
+/** A button that opens the body panel, and the panel when open. */
+function BodyToggle(props) {
+  const { skill, t } = props;
+  const [open, setOpen] = React.useState(false);
+  return <React.Fragment>
+    {<button {...{
+        type: 'button',
+        onClick: e => { e.stopPropagation(); setOpen(v => !v); },
+        style: { fontSize: 11.5, padding: '2px 10px', cursor: 'pointer' }
+      }}>{t('viewBody')}</button>}
+    {open ? <div style={{ flexBasis: '100%' }}><BodyView name={skill.name} t={t} /></div> : null}
+  </React.Fragment>;
+}
+
+/**
+ * A skill's body, read-only, with what changed since it was last reviewed.
+ *
+ * Read-only is a decision, not a limit: the content belongs to a server, and an
+ * editor here would imply a local ownership the user does not have. What the
+ * panel owes them is the text and the difference, so a change can be judged
+ * rather than clicked past.
+ */
+function BodyView(props) {
+  const { name, t } = props;
+  const [state, setState] = React.useState({ loading: true });
+
+  React.useEffect(() => {
+    let live = true;
+    setState({ loading: true });
+    fetch(`${SKILL_PATH}?name=${encodeURIComponent(name)}`)
+      .then((r) => r.json())
+      .then((data) => { if (live) setState({ loading: false, data }); })
+      .catch((error) => { if (live) setState({ loading: false, error: String(error) }); });
+    return () => { live = false; };
+  }, [name]);
+
+  if (state.loading === true) return <div style={{ fontSize: 11.5, opacity: 0.7 }}>{t('bodyLoading')}</div>;
+  if (state.error !== undefined) return <div style={{ fontSize: 11.5 }}>{state.error}</div>;
+  const data = state.data ?? {};
+  if (data.ok !== true) return <div style={{ fontSize: 11.5, color: '#d29922' }}>{t('bodyRefused')}: {data.error}</div>;
+
+  const diff = typeof data.previous === 'string' ? diffLines(data.previous, data.body) : undefined;
+  const moved = diff === undefined ? undefined : diffSummary(diff);
+  const line = (kind, text, key) => <div key={key} style={{
+    fontFamily: MONO,
+    fontSize: 10.5,
+    whiteSpace: 'pre-wrap',
+    padding: '0 4px',
+    background: kind === 'added' ? 'color-mix(in srgb, #3fb950 18%, transparent)'
+      : kind === 'removed' ? 'color-mix(in srgb, #f85149 18%, transparent)' : 'transparent',
+    opacity: kind === 'same' ? 0.75 : 1
+  }}>{(kind === 'added' ? '+ ' : kind === 'removed' ? '- ' : '  ') + text}</div>;
+
+  return <div style={{ marginTop: 6 }}>
+    {diff === undefined
+      ? <div style={{ fontSize: 11, opacity: 0.7, marginBottom: 6 }}>{t('bodyNoPrev')}</div>
+      : <div style={{ fontSize: 11, opacity: 0.75, marginBottom: 6 }}>
+          {t('bodyPrev')}: <span style={{ color: '#3fb950' }}>+{moved.added}</span>{' '}
+          <span style={{ color: '#f85149' }}>−{moved.removed}</span>
+        </div>}
+    <div style={{ maxHeight: 260, overflow: 'auto', border: LINE, borderRadius: 6, padding: '4px 0' }}>
+      {(diff ?? data.body.split('\n').map((text) => ({ kind: 'same', text })))
+        .map((l, i) => line(l.kind, l.text, i))}
+    </div>
+  </div>;
+}
+
 function SkillRow(props) {
   const {
     skill,
@@ -437,7 +516,10 @@ function SkillRow(props) {
           gap: 8,
           alignItems: 'center'
         }
-      }}>{skill.unreviewed === true ? <button {...{
+      }}>{<BodyToggle {...{
+          skill,
+          t: tt
+        }} />}{skill.unreviewed === true ? <button {...{
           type: 'button',
           title: tt('markReadHint'),
           onClick: e => {
