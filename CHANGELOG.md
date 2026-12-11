@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.3.0
+
+The one SHOULD that mattered: judging a skill required seeing it.
+
+- **A read-only body viewer.** Read-only is a decision, not a limitation — the
+  text belongs to a server, and an editor would imply an ownership the user does
+  not have. It goes through the same verification as a load, and it **diffs
+  against the body captured when the revision was last marked read**, so a change
+  arrives as `+`/`−` lines rather than as a claim. Marking a revision read now
+  stores its text; that snapshot is what "what did I approve" means.
+- **The diff is a small LCS** (`src/client/diff.js`), tested without a DOM,
+  because the failure mode of a wrong diff is worse than none: being told nothing
+  changed is how an unread change gets approved.
+- **`prefetch` is off by default**, behind `allowPrefetch`. The specification says
+  a host must not retrieve files ahead of need; a user-initiated action is still
+  that, so it exists only as something turned on deliberately — the button is not
+  rendered, and the route answers 403 quoting the rule.
+- **The `directoryRead` gap is named**: when a server declares it and this plugin
+  does not use it, the server card says so.
+- **The cache caveat got the precision it lacked.** Every load re-hashes every
+  cached file against the entry — not a digest label, not an mtime, both of which
+  the specification says do not count. `status.cache.verifiedAt` is the last
+  moment the cache provably matched. What happens between two loads, when the
+  model reads a file with its own tools, stays outside this plugin, and the
+  conformance document says exactly that.
+
+Conformance: 50 met, 4 partial, 2 not met.
+
+
 ## 3.2.0
 
 An audit against SEP-2640's 54 host obligations, and the fixes it produced.
