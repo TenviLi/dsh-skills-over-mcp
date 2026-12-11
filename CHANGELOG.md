@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.0.1
+
+Four defects the panel's own screenshots exposed, all in the configure tab.
+
+- **Adding a server collapsed the panel that holds it.** The `<details>` had
+  `open` derived from `servers.length === 0`, so adding the first server set it
+  to `undefined`, which React reads as "remove the attribute". It now has its own
+  state, and the render suite clicks "+ add server" to prove it stays open.
+- **A stale footer rendered on every tab** — the old `Cache … · refresh …s ·
+  generated skills …` line, left over from before the tabs existed. Its
+  information is in Diagnostics and Advanced.
+- **Save was only reachable at the very bottom** of a long form. It is a sticky
+  bar now, so it stays on screen while the form scrolls.
+- **Saving reported "0 skills" beside "1 server"**, because reconfiguring drops
+  the catalog and nothing re-listed it. A save now lists before answering.
+
+Also verified live, and previously unproven: the injection scan fires on a real
+server response — `asks the model to ignore its instructions; asks for a
+credential` — recorded without blocking anything, which is the intended shape.
+
+
 ## 3.0.0
 
 The trust model was wrong, and the reason is worth writing down.

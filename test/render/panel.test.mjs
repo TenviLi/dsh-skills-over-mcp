@@ -8,7 +8,7 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { mountPanel, baseStatus, settle } from './harness.mjs'
+import { mountPanel, baseConfig, baseStatus, settle } from './harness.mjs'
 
 /** @type {Awaited<ReturnType<typeof mountPanel>> | undefined} */
 let mounted
@@ -128,6 +128,40 @@ describe('the settings section', () => {
     // Either the row degrades or the boundary shows its message; what must not
     // happen is an empty container.
     expect(mounted.container.textContent.length).toBeGreaterThan(0)
+  })
+})
+
+describe('the configure tab', () => {
+  it('keeps the servers panel open when a server is added', async () => {
+    const config = baseConfig()
+    config.servers = []
+    mounted = await mountPanel({ config })
+    const [, configure] = [...mounted.container.querySelectorAll('[role="tab"]')]
+    configure.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await settle()
+
+    const details = mounted.container.querySelector('details')
+    expect(details).toBeTruthy()
+    // Starts open, because there is nothing to configure yet.
+    expect(details.hasAttribute('open')).toBe(true)
+
+    const add = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'addServer')
+    expect(add).toBeTruthy()
+    add.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await settle()
+
+    // The collapse used to be caused by deriving `open` from servers.length.
+    expect(details.hasAttribute('open')).toBe(true)
+    expect(mounted.container.textContent).toContain('nameField')
+  })
+
+  it('keeps a save control on screen', async () => {
+    mounted = await mountPanel()
+    const [, configure] = [...mounted.container.querySelectorAll('[role="tab"]')]
+    configure.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await settle()
+    const save = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'save')
+    expect(save).toBeTruthy()
   })
 })
 

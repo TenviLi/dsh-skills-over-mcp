@@ -886,6 +886,7 @@ function ConfigEditor(props) {
     materialize: config.materialize !== false,
     verifyEveryLoad: config.verifyEveryLoad !== false
   }));
+  const [openState, setOpenState] = React.useState(() => servers.length === 0);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState();
   const [adv, setAdv] = React.useState(() => ({
@@ -976,7 +977,12 @@ function ConfigEditor(props) {
       ...BOX,
       marginTop: 10
     },
-    open: servers.length === 0 ? true : undefined
+    // Controlled by its own state, not by the server count: deriving it meant
+    // adding the first server flipped `open` to undefined, which React reads as
+    // "remove the attribute" — so the panel collapsed under the click that was
+    // supposed to fill it.
+    open: openState,
+    onToggle: e => setOpenState(e.currentTarget.open)
   }}>{<summary {...{
       style: {
         cursor: 'pointer',
@@ -1097,17 +1103,25 @@ function ConfigEditor(props) {
         fontSize: 12,
         opacity: 0.85
       }
-    }}>{error}</p>}{<button {...{
-      type: 'button',
-      onClick: () => void save(),
-      disabled: busy,
+    }}>{error}</p>}{<div {...{
       style: {
-        marginTop: 10,
-        fontSize: 12,
-        padding: '4px 14px',
-        cursor: 'pointer'
+        position: 'sticky',
+        bottom: 0,
+        marginTop: 12,
+        padding: '8px 0 6px',
+        background: 'color-mix(in srgb, currentColor 5%, transparent)',
+        borderTop: LINE
       }
-    }}>{busy ? t('saving') : t('save')}</button>}</details>;
+    }}>{<button {...{
+        type: 'button',
+        onClick: () => void save(),
+        disabled: busy,
+        style: {
+          fontSize: 12,
+          padding: '4px 14px',
+          cursor: 'pointer'
+        }
+      }}>{busy ? t('saving') : t('save')}</button>}</div>}</details>;
 }
 
 /** What the cache holds, and a way to take it back. */
@@ -1862,17 +1876,7 @@ function Panel(props) {
       onChanged: () => void load()
     }} /> : null}{tab === 'skills' ? <ByUri {...{
       t
-    }} /> : null}{data === undefined ? null : <p {...{
-      style: {
-        opacity: 0.55,
-        fontSize: 11,
-        marginTop: 8
-      }
-    }}>Cache {<code {...{
-        style: {
-          fontFamily: MONO
-        }
-      }}>{data.cacheDir}</code>}{` · refresh ${Math.round(data.refreshMs / 1000)}s`}{` · generated skills ${data.allowDynamic ? 'allowed' : 'declined'}`}{` · files ${data.materialize ? 'written' : 'not written'}`}</p>}</section>;
+    }} /> : null}</section>;
 }
 export const inject = ['slots', 'locale']
 

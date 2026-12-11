@@ -159,6 +159,9 @@ export async function apply(ctx, config) {
           const next = readConfig(body?.config ?? body)
           await saveOverride(pool.settings.cacheDir, body?.config ?? body)
           await reconfigure(pool, next, body?.config ?? body)
+          // Reconfigure drops the catalog; without a listing the panel would
+          // report "0 skills" beside "1 server", which reads as broken.
+          await listSkills(pool, pool.settings, { force: true }).catch(() => undefined)
           res.statusCode = 200
           res.setHeader('content-type', 'application/json; charset=utf-8')
           res.end(JSON.stringify({ ok: true, status: buildStatus(pool) }))
