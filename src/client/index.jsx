@@ -74,6 +74,18 @@ const DICT = {
     tokensHint: '这条描述在每次请求里都占的 token（估算：中文约 1 字 1 token，英文约 4 字符 1 token）',
     changed: '变了',
     pending: '待批准',
+    policyTrust: '全部信任',
+    policyReview: '标记录入（默认）',
+    policyPin: '逐版本批准',
+    isNew: '新',
+    unreviewed: '未阅',
+    reviewBanner: '项有变化',
+    newBanner: '项新增',
+    markRead: '标记已阅',
+    markReadAll: '全部标记已阅',
+    markReadHint: '记录你「看过这个版本」。不改任何行为，只让计数归零——它是一份阅读记录，不是闸门。',
+    filename: '文件',
+    signals: '可疑文本',
     pendingHint: '这个版本还没被批准，模型不会自己开始用它。批准后绑定到当前版本；服务器改了任何文件，会重新变为待批准。',
     approve: '批准',
     approveAll: '批准全部',
@@ -301,7 +313,8 @@ function SkillRow(props) {
     onApprove,
     onRevoke,
     onFollow,
-    onUnfollow
+    onUnfollow,
+    onReviewed
   } = props;
   const tt = t ?? (key => EN[key] ?? key);
   const [open, setOpen] = React.useState(false);
@@ -335,7 +348,17 @@ function SkillRow(props) {
         }}>{(open ? '▾ ' : '▸ ') + skill.name}</span>}{
         // A skill whose bytes moved since the last listing is worth saying
         // out loud: the behaviour the model gets is not the one it had.
-        skill.pending === true ? <span {...{
+        skill.isNew === true ? <span {...{
+          style: {
+            color: '#8ab4f8',
+            fontSize: 11
+          }
+        }}>{'✦ ' + tt('isNew')}</span> : null}{skill.unreviewed === true && skill.isNew !== true ? <span {...{
+          style: {
+            color: '#d29922',
+            fontSize: 11
+          }
+        }}>{'◦ ' + tt('unreviewed')}</span> : null}{skill.pending === true ? <span {...{
           style: {
             color: '#d29922',
             fontSize: 11
@@ -414,7 +437,19 @@ function SkillRow(props) {
           gap: 8,
           alignItems: 'center'
         }
-      }}>{skill.pending === true ? <button {...{
+      }}>{skill.unreviewed === true ? <button {...{
+          type: 'button',
+          title: tt('markReadHint'),
+          onClick: e => {
+            e.stopPropagation();
+            onReviewed(skill.name);
+          },
+          style: {
+            fontSize: 11.5,
+            padding: '2px 10px',
+            cursor: 'pointer'
+          }
+        }}>{tt('markRead')}</button> : null}{skill.pending === true ? <button {...{
           type: 'button',
           title: tt('pendingHint'),
           onClick: e => {
@@ -603,6 +638,7 @@ function ServerCard(props) {
         onRevoke: name => void revoke(name),
         onFollow: name => void decision('follow', name),
         onUnfollow: name => void decision('unfollow', name),
+        onReviewed: name => void decision('reviewed', name),
         busy: busyName === s.name,
         result: results[s.name],
         onTest
@@ -1588,6 +1624,7 @@ function Panel(props) {
   const approve = name => void decision('approve', name);
   // Two clicks, not a modal: the first opens a sentence naming the count, the
   // second does it. A dialog would steal focus mid-task for a reversible action.
+  const markAllRead = () => void decision('reviewed-all');
   const approveAll = server => {
     setConfirming(undefined);
     void decision('approve-all', undefined, server);
@@ -1749,7 +1786,26 @@ function Panel(props) {
       }} />}{<Stat {...{
         value: totals.refusals ?? 0,
         label: t('refused')
-      }} />}</div>}{tab !== 'skills' || data === undefined ? null : data.servers.length === 0 ? <div {...{
+      }} />}</div>}{tab !== 'skills' || data === undefined || (data.catalogBudget?.unreviewed ?? 0) + (data.catalogBudget?.new ?? 0) === 0 ? null : <div {...{
+      style: {
+        ...BOX,
+        marginBottom: 8,
+        display: 'flex',
+        gap: 10,
+        alignItems: 'baseline',
+        flexWrap: 'wrap',
+        fontSize: 11.5,
+        borderColor: 'color-mix(in srgb, #d29922 35%, transparent)'
+      }
+    }}>{(data.catalogBudget?.unreviewed ?? 0) > 0 ? <span {...{
+        style: { color: '#d29922' }
+      }}>{'◦ ' + data.catalogBudget.unreviewed + ' · ' + t('reviewBanner')}</span> : null}{(data.catalogBudget?.new ?? 0) > 0 ? <span {...{
+        style: { color: '#8ab4f8' }
+      }}>{'✦ ' + data.catalogBudget.new + ' · ' + t('newBanner')}</span> : null}{<Muted>{t('markReadHint')}</Muted>}{<button {...{
+        type: 'button',
+        onClick: markAllRead,
+        style: { marginLeft: 'auto', fontSize: 10.5, padding: '1px 8px', cursor: 'pointer' }
+      }}>{t('markReadAll')}</button>}</div>}{tab !== 'skills' || data === undefined ? null : data.servers.length === 0 ? <div {...{
       style: {
         ...BOX,
         marginTop: 6

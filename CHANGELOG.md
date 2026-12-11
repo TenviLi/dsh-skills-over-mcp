@@ -1,5 +1,45 @@
 # Changelog
 
+## 3.0.0
+
+The trust model was wrong, and the reason is worth writing down.
+
+2.x treated every revision of a skill as something to authorise. It could not
+work: judging a skill requires reading it, a checkbox is not reading, and a
+server that maintains its own skills now costs a click every time it does the
+thing you connected it for. Gating a revision also bought less than it looked
+like — a skill is prompt text, not code, so it cannot exceed the tool
+permissions the session already has.
+
+So the trust boundary moved back to where the decision actually is: the server
+you chose to connect. Three policies, default `review`:
+
+| `newSkills` | first sighting | later revisions |
+| --- | --- | --- |
+| `trust` | enters | enters, no mark |
+| `review` (default) | enters, marked **new** | accepted, marked **unread** |
+| `pin` | waits for approval | waits for approval |
+
+`quarantine` (2.x) maps to `pin`; `on` maps to `trust`, so existing patches keep
+their meaning.
+
+- **Nothing is gated by default**, and what changed is a **reading record**: the
+  panel shows how many revisions nobody has read, with a one-click "mark read"
+  that clears the count. It records that you looked, not that you permitted.
+- **Mechanical guards replace human gates** where they can: `maxSkillBytes`
+  (default 64 KiB) refuses a body too large for the context, `allowed-tools`
+  being declared is recorded as a signal rather than honoured (the specification
+  requires ignoring it), and a narrow set of injection patterns is **reported,
+  never blocking** — a heuristic that blocks eventually blocks real work.
+
+On the question of reusing the harness's own approval: the inline card is a
+session-scoped slot driven by `approval.request()`, which requires an open turn
+and a tool identity. The settings panel has neither, and letting the model
+initiate an approval that expands what the model can see would make the
+requester the beneficiary, which is not a control. Panel keeps its own confirm
+step; the card stays where it belongs.
+
+## 2.2.1
 ## 2.2.1
 
 - **The pending count moved out of the header row into its own banner**, where it

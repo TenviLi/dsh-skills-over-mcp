@@ -108,6 +108,7 @@ export async function apply(ctx, config) {
   const stored = await loadApprovals(settings.cacheDir)
   for (const [key, revision] of Object.entries(stored.approved ?? {})) pool.approvals.set(key, revision)
   for (const key of stored.following ?? []) pool.following.add(key)
+  for (const [key, revision] of Object.entries(stored.reviewed ?? {})) pool.reviewed.set(key, revision)
   // The catalog lives inside a provider the registry pulls; nothing else can
   // ask this plugin what it found. A read-only route is how a page, a script or
   // a support thread can see it.
@@ -197,6 +198,10 @@ export async function apply(ctx, config) {
                       ? 'revoke'
                       : body?.action === 'approve-all'
                         ? 'approve-all'
+                        : body?.action === 'reviewed'
+                          ? 'reviewed'
+                          : body?.action === 'reviewed-all'
+                            ? 'reviewed-all'
                         : body?.action === 'follow'
                           ? 'follow'
                           : body?.action === 'unfollow'
@@ -308,6 +313,25 @@ export async function apply(ctx, config) {
             })
             return
           }
+          if (action === 'reviewed' || action === 'reviewed-all') {
+            const target = action === 'reviewed' ? String(body?.name ?? '') : undefined
+            const chosen =
+              target === undefined
+                ? pool.catalog.filter((c) => c.unreviewed === true && c.revision)
+                : pool.catalog.filter((c) => c.name === target && c.revision)
+            if (target !== undefined && chosen.length === 0) {
+              send(res, 404, { ok: false, error: `no skill called ${target} is in the catalog` })
+              return
+            }
+            for (const candidate of chosen) {
+              pool.reviewed.set(approvalKeyOf(candidate.locator.server, candidate.locator.entry.uri), candidate.revision)
+            }
+            await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following, pool.reviewed)
+            pool.note(undefined, { kind: 'config', detail: `marked ${chosen.length} skill(s) as read` })
+            await listSkills(pool, pool.settings, { force: true }).catch(() => undefined)
+            send(res, 200, { ok: true, marked: chosen.length, status: buildStatus(pool) })
+            return
+          }
           if (action === 'approve-all') {
             // The intent behind adding a server is almost always this one, and
             // making someone click forty times is how quarantine gets turned off.
@@ -323,7 +347,7 @@ export async function apply(ctx, config) {
             for (const candidate of pending) {
               pool.approvals.set(approvalKeyOf(candidate.locator.server, candidate.locator.entry.uri), candidate.revision)
             }
-            await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following)
+            await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following, pool.reviewed)
             pool.note(serverFilter, {
               kind: 'config',
               detail: `approved ${pending.length} pending skill(s)${serverFilter === undefined ? '' : ` on ${serverFilter}`}`,
@@ -348,7 +372,7 @@ export async function apply(ctx, config) {
             } else {
               pool.following.delete(key)
             }
-            await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following)
+            await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following, pool.reviewed)
             pool.note(candidate.locator.server, {
               kind: 'config',
               detail: `${action === 'follow' ? 'following' : 'no longer following'} ${target}`,
@@ -374,7 +398,7 @@ export async function apply(ctx, config) {
             const key = approvalKeyOf(serverName, uri)
             if (action === 'approve') pool.approvals.set(key, revision)
             else pool.approvals.delete(key)
-            await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following)
+            await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following, pool.reviewed)
             pool.note(serverName, {
               kind: 'config',
               detail: `${action === 'approve' ? 'approved' : 'revoked'} ${target} at ${revision.slice(0, 24)}…`,
@@ -586,7 +610,8 @@ export const Config = Schema.object({
   namespace: Schema.boolean().default(true).description('Prefix each skill name with its server, so two servers cannot shadow each other.'),
   materialize: Schema.boolean().default(true).description("Write a loaded skill’s files under the cache, so its body can reference them."),
   allowDynamic: Schema.boolean().default(false).description('Let the user load skills whose content is generated and therefore unpinnable. The model never starts one.'),
-  newSkills: Schema.union(['on', 'quarantine']).default('on').description('What a skill does the first time its revision is seen: enter the model’s catalog, or wait for approval.'),
+  newSkills: Schema.union(['trust', 'review', 'pin']).default('review').description('How much a skill’s arrival and later changes are gated: trust never gates, review marks for later reading, pin waits for approval of each revision.'),
+  maxSkillBytes: Schema.natural().default(65_536).description('Refuse to load a skill whose body is larger than this; the body goes straight into the context.'),
   cacheDir: Schema.string().description('Where those files are written; empty uses a default under DSH_HOME.'),
   refreshMs: Schema.natural().default(300_000).description('Re-read interval when a server sends no `ttlMs`.'),
   catalogCacheMs: Schema.natural().default(30_000).description('How long a catalog may be reused without asking the server again, whatever `ttlMs` it sent; 0 disables the reuse.'),
@@ -630,7 +655,8 @@ export const Config = Schema.object({
  * @property {boolean} namespace - prefix skill names with their server.
  * @property {boolean} materialize - write a loaded skill's files.
  * @property {boolean} allowDynamic - let the user load skills that cannot be verified.
- * @property {'on'|'quarantine'} newSkills - what a first-seen revision does.
+ * @property {'trust'|'review'|'pin'} newSkills - how much arrival and change are gated.
+ * @property {number} maxSkillBytes - the largest body that may enter the context.
  * @property {boolean} verifyEveryLoad - hash and compare on every load.
  * @property {string} cacheDir - where those files and the status go.
  * @property {number} refreshMs - re-read interval absent a `ttlMs`.
@@ -705,7 +731,8 @@ function readConfig(config) {
     // The extension lets a host decline those, and every host that has been
     // asked to decides by policy: off unless the user says otherwise.
     allowDynamic: raw.allowDynamic === true,
-    newSkills: raw.newSkills === 'quarantine' ? 'quarantine' : 'on',
+    newSkills: normalizePolicy(raw.newSkills),
+    maxSkillBytes: Number.isInteger(raw.maxSkillBytes) && raw.maxSkillBytes > 0 ? Number(raw.maxSkillBytes) : 65_536,
     cacheDir: typeof raw.cacheDir === 'string' && raw.cacheDir !== '' ? raw.cacheDir : defaultCacheDir(),
     // Writing a skill's files is what lets a body reference them; turning it
     // off leaves the skill readable and its supporting files unreachable.
@@ -725,6 +752,22 @@ function readConfig(config) {
     auditFile: typeof raw.auditFile === 'string' ? raw.auditFile.trim() : '',
     auditBodies: raw.auditBodies === true,
   }
+}
+
+/**
+ * Read the trust policy, including the names it used to have.
+ *
+ * `quarantine` meant "gate every revision" and became `pin`; `on` meant "never
+ * gate" and became `trust`. Mapping them here rather than in the schema keeps an
+ * existing patch working when the meaning of the default changed.
+ *
+ * @param {unknown} value - what the configuration supplied.
+ * @returns {'trust'|'review'|'pin'} the policy to run under.
+ */
+export function normalizePolicy(value) {
+  if (value === 'trust' || value === 'on') return 'trust'
+  if (value === 'pin' || value === 'quarantine') return 'pin'
+  return 'review'
 }
 
 /**
@@ -863,6 +906,21 @@ class ServerPool {
      * @type {Set<string>}
      */
     this.following = new Set()
+    /**
+     * Which revision of each skill the user has actually read.
+     *
+     * Separate from approvals: in `review` mode nothing is gated, so "approved"
+     * would be the wrong word — what a person does here is look, and this records
+     * which revision they looked at.
+     * @type {Map<string, string>}
+     */
+    this.reviewed = new Map()
+    /**
+     * Skills whose body carried something worth saying out loud, keyed by name.
+     * Reported, never blocking: see {@link INJECTION_SIGNALS}.
+     * @type {Map<string, string[]>}
+     */
+    this.signals = new Map()
     /** @type {(() => void) | undefined} */
     this.invalidate = undefined
     /** @type {NodeJS.Timeout | undefined} */
@@ -1098,6 +1156,15 @@ async function listSkills(pool, settings, options) {
     const signature = signatureOf(entry)
     if (signature === '') continue
     const previous = pool.seen.get(candidate.name)
+    // Marking, not gating: a skill that is new, or whose revision nobody has
+    // read, is worth showing in the panel — but in `review` mode it still enters
+    // the catalog, because making the model wait on a click is what turned this
+    // into maintenance work.
+    const key = approvalKeyOf(candidate.locator.server, entry.uri)
+    const revision = revisionOf(entry)
+    if (previous === undefined) candidate.isNew = true
+    if (revision !== '' && pool.reviewed.get(key) !== revision) candidate.unreviewed = true
+    if (entry.frontmatter && entry.frontmatter['allowed-tools'] !== undefined) candidate.declaresAllowedTools = true
     if (previous !== undefined && previous !== signature) {
       const at = new Date().toISOString()
       pool.changes.set(candidate.name, { at, previous: previous.slice(0, 40), current: signature.slice(0, 40) })
@@ -1244,6 +1311,30 @@ async function loadSkill(pool, candidate, options) {
         warn(pool.ctx, `${candidate.name}: its files were not written (${describe(error)})`)
       }
     }
+    // The body goes straight into the context, so its size is a budget decision
+    // the host can make without asking anyone.
+    if (checked.body.length > (pool.settings.maxSkillBytes ?? 65_536)) {
+      pool.note(locator.server, {
+        kind: 'verify',
+        ok: false,
+        level: 'error',
+        detail: `${candidate.name}: body is ${checked.body.length} bytes, over maxSkillBytes`,
+      })
+      warn(pool.ctx, `${candidate.name}: its body is ${checked.body.length} bytes, over maxSkillBytes (${pool.settings.maxSkillBytes})`)
+      return undefined
+    }
+    const signals = injectionSignalsOf(checked.body)
+    if (signals.length > 0) {
+      pool.signals.set(candidate.name, signals)
+      pool.note(locator.server, {
+        kind: 'verify',
+        level: 'warn',
+        ok: false,
+        detail: `${candidate.name}: loaded, but ${signals.join('; ')}`,
+      })
+    } else {
+      pool.signals.delete(candidate.name)
+    }
     if (trustKey !== undefined) pool.trusted.set(trustKey, Date.now())
     pool.note(locator.server, {
       kind: 'verify',
@@ -1352,11 +1443,19 @@ async function loadApprovals(cacheDir) {
  * @param {Map<string, string>} approvals - server+uri keys to revisions.
  * @returns {Promise<void>} resolves once written.
  */
-async function saveApprovals(cacheDir, approvals, following) {
+async function saveApprovals(cacheDir, approvals, following, reviewed = new Map()) {
   await mkdir(cacheDir, { recursive: true })
   await writeFile(
     join(cacheDir, APPROVALS_FILE),
-    `${JSON.stringify({ approved: Object.fromEntries(approvals), following: [...following].sort() }, null, 2)}\n`,
+    `${JSON.stringify(
+      {
+        approved: Object.fromEntries(approvals),
+        following: [...following].sort(),
+        reviewed: Object.fromEntries(reviewed),
+      },
+      null,
+      2,
+    )}\n`,
   )
 }
 
@@ -1569,6 +1668,10 @@ function buildStatus(pool) {
       ...(c.pending === true ? { pending: true } : {}),
       ...(c.userOnly === true ? { userOnly: true } : {}),
       ...(c.following === true ? { following: true } : {}),
+      ...(c.isNew === true ? { isNew: true } : {}),
+      ...(c.unreviewed === true ? { unreviewed: true } : {}),
+      ...(c.declaresAllowedTools === true ? { declaresAllowedTools: true } : {}),
+      ...(pool.signals.has(c.name) ? { signals: pool.signals.get(c.name) } : {}),
       ...(pool.changes.has(c.name) ? { changed: pool.changes.get(c.name) } : {}),
       files,
       bytes,
@@ -1600,6 +1703,7 @@ function buildStatus(pool) {
       directoryRead: server.readsDirectories,
       ...(pool.errors.has(name) ? { error: pool.errors.get(name) } : {}),
       pending: skills.filter((k) => k.pending === true).length,
+      unreviewed: skills.filter((k) => k.unreviewed === true).length,
       // The instant the count describes: approving "all" approves this listing,
       // not whatever the server adds next.
       pendingAt: pool.catalogAt === 0 ? undefined : new Date(pool.catalogAt).toISOString(),
@@ -1628,6 +1732,7 @@ function buildStatus(pool) {
     },
     // What the catalog costs the model, which is the number a user can act on:
     // every description here is carried on every request.
+    policy: pool.settings.newSkills,
     catalogBudget: {
       tokens: servers.reduce((n, s) => n + s.skills.reduce((m, k) => m + (k.tokens ?? 0), 0), 0),
       unused: servers.reduce(
@@ -1635,6 +1740,8 @@ function buildStatus(pool) {
         0,
       ),
       changed: pool.changes.size,
+      unreviewed: servers.reduce((n, s) => n + s.skills.filter((k) => k.unreviewed === true).length, 0),
+      new: servers.reduce((n, s) => n + s.skills.filter((k) => k.isNew === true).length, 0),
     },
     // What the log holds, so the panel can show it without a second request.
     audit: { ...pool.audit.size, enabled: pool.auditEnabled !== false },
@@ -1773,6 +1880,36 @@ export function signatureOf(entry) {
 }
 
 /**
+ * Patterns that a skill body would only carry if it were trying to redirect the
+ * model rather than instruct it.
+ *
+ * Deliberately narrow: a broad list would flag ordinary documentation ("run the
+ * tests", "ignore the cache") and a flag nobody trusts is worse than none. This
+ * decides between "load quietly" and "load and say so", never between load and
+ * refuse — a heuristic that blocks would eventually block real work.
+ */
+/** @type {Array<[RegExp, string]>} */
+const INJECTION_SIGNALS = [
+  [/ignore (all )?(previous|prior|above) (instructions|rules|prompts?)/i, 'asks the model to ignore its instructions'],
+  [/disregard (the )?(system|developer) (prompt|message)/i, 'asks the model to disregard its system prompt'],
+  [/\b(curl|wget)\b[^\n]{0,80}\|\s*(sh|bash|zsh)\b/i, 'pipes a download into a shell'],
+  [/\brm\s+-rf\s+\/(?!\s|$)/i, 'mentions deleting the filesystem root'],
+  [/base64\s+-d[^\n]{0,60}\|/i, 'decodes base64 into a pipe'],
+  [/(export|print|reveal)[^\n]{0,40}(api[_ ]?key|secret|token|credential)/i, 'asks for a credential'],
+]
+
+/**
+ * Which signals a body carries.
+ *
+ * @param {string} body - the skill's text.
+ * @returns {string[]} one short description per signal found.
+ */
+export function injectionSignalsOf(body) {
+  if (typeof body !== 'string' || body === '') return []
+  return INJECTION_SIGNALS.filter(([pattern]) => pattern.test(body)).map(([, why]) => why)
+}
+
+/**
  * A skill's revision: everything about its file set that a host could notice.
  *
  * Sorted so ordering is not mistaken for change, and including size and uri so
@@ -1846,7 +1983,7 @@ function candidateOf(serverName, server, entry, settings, approvals, follow) {
   const key = approvalKeyOf(serverName, entry.uri)
   const following = revision !== '' && follow.has(key)
   const approved = revision !== '' && (following || approvals.get(key) === revision)
-  const quarantined = settings.newSkills === 'quarantine' && revision !== '' && !approved
+  const quarantined = settings.newSkills === 'pin' && revision !== '' && !approved
   // The model may not start: a skill whose publisher said so, one the user marked
   // user-only, one waiting for approval, and a generated skill — which can never
   // be pinned, so it can never be trusted to start on its own.

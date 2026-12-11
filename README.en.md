@@ -79,7 +79,8 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 | `namespace` | `true` | Prefix skill names with their server, so two servers cannot shadow each other |
 | `materialize` | `true` | Write a loaded skill's files under the cache, so its body can reference them |
 | `allowDynamic` | `false` | Let the **user** load a generated skill; the model never starts one |
-| `newSkills` | `'on'` | What a first-seen revision does: `on` enters the catalog, `quarantine` waits for approval |
+| `newSkills` | `'review'` | Trust policy: `trust` never gates, `review` marks without gating, `pin` waits for each revision (old `on`→`trust`, `quarantine`→`pin`) |
+| `maxSkillBytes` | `65536` | Refuse a body larger than this — the body goes straight into the context |
 | `cacheDir` | `$DSH_HOME/mcp-skill-cache` | Where those files go; a temporary directory without a profile |
 | `refreshMs` | `300000` | Re-read interval when a server sends no `ttlMs` |
 | `catalogCacheMs` | `30000` | The longest a catalog is reused without asking again; `0` disables reuse. **The lower of this and the server's `ttlMs`** |
@@ -116,7 +117,19 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 - A listing may be partial, so **a known URI is enough to load one**, whether or not it was listed.
 - Speaks Streamable HTTP or stdio; the official MCP client SDK negotiates the era (`2026-07-28`, falling back to the handshake).
 
-### ✅ Consent
+### ✅ Trust policy
+
+**The trust boundary is the server you connected, not each revision** — a skill is prompt text, not code, so it cannot exceed the tool permissions the session already has; and approving what you cannot see is a formality.
+
+| `newSkills` | first sighting | later revisions |
+| --- | --- | --- |
+| `trust` | enters | enters, unmarked |
+| **`review` (default)** | enters, marked **new** | accepted, marked **unread** |
+| `pin` | waits for approval | waits for approval |
+
+A change is a **reading record**, not a gate: the panel shows how many revisions nobody has read, with one click to clear the count. It records that you looked, not that you permitted.
+
+### ✅ Consent (under `pin`)
 
 - **Approve all, per server, in two steps.** The pending count gets its own banner rather than sharing the server's header row, and states both the count and *as of when*. The first click names the count and says that anything added later is counted separately; the second does it. Not a modal: focus-stealing dialogs are the wrong shape for a reversible action.
 - **Following:** a per-skill delegation that accepts future revisions without asking. The other levels are per revision — strict, and exhausting for a server one actually trusts. Each accepted revision is still recorded, the row stays marked, and it is reversible.

@@ -131,6 +131,24 @@ describe('the settings section', () => {
   })
 })
 
+describe('the review policy', () => {
+  it('says what changed and what is new, without gating anything', async () => {
+    const status = baseStatus()
+    status.policy = 'review'
+    status.catalogBudget = { tokens: 34, unused: 0, changed: 1, unreviewed: 1, new: 1 }
+    status.servers[0].skills[0].isNew = true
+    status.servers[0].skills[1].unreviewed = true
+    mounted = await mountPanel({ status })
+
+    const text = mounted.container.textContent
+    expect(text).toContain('reviewBanner')
+    expect(text).toContain('newBanner')
+    expect(text).toContain('markReadAll')
+    // Nothing is pending: review marks, it does not block.
+    expect(text).not.toContain('⏸')
+  })
+})
+
 describe('bulk approval', () => {
   it('names how many skills are pending before approving any of them', async () => {
     const status = baseStatus()
