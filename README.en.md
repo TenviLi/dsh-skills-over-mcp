@@ -118,7 +118,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 
 ### ✅ Consent
 
-- **Approve all, per server, in two steps.** The first click opens a sentence naming the count; the second does it. Not a modal: focus-stealing dialogs are the wrong shape for a reversible action.
+- **Approve all, per server, in two steps.** The pending count gets its own banner rather than sharing the server's header row, and states both the count and *as of when*. The first click names the count and says that anything added later is counted separately; the second does it. Not a modal: focus-stealing dialogs are the wrong shape for a reversible action.
 - **Following:** a per-skill delegation that accepts future revisions without asking. The other levels are per revision — strict, and exhausting for a server one actually trusts. Each accepted revision is still recorded, the row stays marked, and it is reversible.
 - **A new skill can arrive quarantined** (`newSkills: 'quarantine'`): it appears in the catalog, but the model has no way to start it until you approve it. Deliberately not a modal — a prompt during a task is worse than a marker in a list.
 - **Approval binds to a revision, not to a name.** A revision covers every file's uri, digest and size, sorted, so a server adding, removing, renaming or rewriting any file makes the old approval inapplicable and the skill returns to pending. Verified end to end: approve one skill, change a byte on the server, and it is pending again.

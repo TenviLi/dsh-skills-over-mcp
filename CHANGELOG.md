@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.1
+
+- **The pending count moved out of the header row into its own banner**, where it
+  has room to say two things the header could not: the count, and *as of when*.
+  A number that decides whether quarantine is worth keeping should not compete
+  with the protocol chips for attention.
+- **Approve-all now pins the moment.** The confirm sentence names the count and
+  the listing it came from, and says the obvious thing that was previously only
+  true: skills the server adds afterwards are counted separately. Before, "approve
+  all" could be read as a standing instruction rather than a decision about what
+  was on screen.
+
+## 2.2.0
 ## 2.2.0
 
 Bulk consent, and a way to stop asking.

@@ -1600,6 +1600,9 @@ function buildStatus(pool) {
       directoryRead: server.readsDirectories,
       ...(pool.errors.has(name) ? { error: pool.errors.get(name) } : {}),
       pending: skills.filter((k) => k.pending === true).length,
+      // The instant the count describes: approving "all" approves this listing,
+      // not whatever the server adds next.
+      pendingAt: pool.catalogAt === 0 ? undefined : new Date(pool.catalogAt).toISOString(),
       ...(server.latency === undefined ? {} : { latency: server.latency }),
       ...(server.latencyHistory === undefined ? {} : { latencyHistory: server.latencyHistory }),
       skills,

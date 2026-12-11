@@ -77,6 +77,8 @@ const DICT = {
     pendingHint: '这个版本还没被批准，模型不会自己开始用它。批准后绑定到当前版本；服务器改了任何文件，会重新变为待批准。',
     approve: '批准',
     approveAll: '批准全部',
+    pendingAt: '截至',
+    pendingNote: '只包含此刻列出的这些；之后新增的会另算。',
     approveAllConfirm: '批准这',
     approveAllCount: '项？',
     approveAllHint: '批准这台服务器当前全部待批准技能。批准绑定到各自的当前版本，服务器之后改了哪个，哪个就重新待批准。',
@@ -519,26 +521,7 @@ function ServerCard(props) {
           fontFamily: MONO,
           fontSize: 13
         }
-      }}>{server.name}</strong>}{<Muted>{`${server.skills.length} skill(s) · ${loads} load(s) · ` + chips.join(' · ')}</Muted>}{(server.pending ?? 0) === 0 ? null : <span {...{
-        style: { display: 'flex', gap: 6, alignItems: 'center' }
-      }}>{<span {...{
-          style: { color: '#d29922', fontSize: 11 }
-        }}>{server.pending + ' × ' + t('pending')}</span>}{confirming === server.name ? <span {...{
-          style: { display: 'flex', gap: 6, alignItems: 'center', fontSize: 11 }
-        }}>{t('approveAllConfirm') + ' ' + server.pending + t('approveAllCount')}{<button {...{
-            type: 'button',
-            onClick: () => onApproveAll(server.name),
-            style: { fontSize: 10.5, padding: '1px 8px', cursor: 'pointer' }
-          }}>{t('approve')}</button>}{<button {...{
-            type: 'button',
-            onClick: () => onConfirm(undefined),
-            style: { fontSize: 10.5, padding: '1px 8px', cursor: 'pointer' }
-          }}>{t('cancel')}</button>}</span> : <button {...{
-          type: 'button',
-          title: t('approveAllHint'),
-          onClick: () => onConfirm(server.name),
-          style: { fontSize: 10.5, padding: '1px 8px', cursor: 'pointer' }
-        }}>{t('approveAll')}</button>}</span>}{<button {...{
+      }}>{server.name}</strong>}{<Muted>{`${server.skills.length} skill(s) · ${loads} load(s) · ` + chips.join(' · ')}</Muted>}{<button {...{
         type: 'button',
         onClick: () => props.onPull(server.name),
         title: t('pullHint'),
@@ -557,7 +540,37 @@ function ServerCard(props) {
           padding: '1px 7px',
           cursor: 'pointer'
         }
-      }}>{props.probing === server.name ? '…' : t('probe')}</button>}</div>}{server.error === undefined ? null : <div {...{
+      }}>{props.probing === server.name ? '…' : t('probe')}</button>}</div>}{(server.pending ?? 0) === 0 ? null : <div {...{
+      style: {
+        marginTop: 8,
+        padding: '6px 10px',
+        borderTop: '1px solid color-mix(in srgb, #d29922 30%, transparent)',
+        borderBottom: '1px solid color-mix(in srgb, #d29922 30%, transparent)',
+        background: 'color-mix(in srgb, #d29922 8%, transparent)',
+        display: 'flex',
+        gap: 10,
+        alignItems: 'baseline',
+        flexWrap: 'wrap',
+        fontSize: 11.5
+      }
+    }}>{<span {...{
+        style: { color: '#d29922' }
+      }}>{'⏸ ' + server.pending + ' · ' + t('pending')}</span>}{<Muted>{t('pendingAt') + ' ' + when(server.pendingAt)}</Muted>}{confirming === server.name ? <span {...{
+        style: { display: 'flex', gap: 6, alignItems: 'center', marginLeft: 'auto' }
+      }}>{t('approveAllConfirm') + ' ' + server.pending + t('approveAllCount')}{<Muted>{t('pendingNote')}</Muted>}{<button {...{
+          type: 'button',
+          onClick: () => onApproveAll(server.name),
+          style: { fontSize: 10.5, padding: '1px 8px', cursor: 'pointer' }
+        }}>{t('approve')}</button>}{<button {...{
+          type: 'button',
+          onClick: () => onConfirm(undefined),
+          style: { fontSize: 10.5, padding: '1px 8px', cursor: 'pointer' }
+        }}>{t('cancel')}</button>}</span> : <button {...{
+        type: 'button',
+        title: t('approveAllHint'),
+        onClick: () => onConfirm(server.name),
+        style: { fontSize: 10.5, padding: '1px 8px', cursor: 'pointer', marginLeft: 'auto' }
+      }}>{t('approveAll')}</button>}</div>}{server.error === undefined ? null : <div {...{
       style: {
         fontSize: 11.5,
         marginTop: 4,

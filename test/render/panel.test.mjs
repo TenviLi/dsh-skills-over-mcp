@@ -140,7 +140,10 @@ describe('bulk approval', () => {
     mounted = await mountPanel({ status })
 
     const text = mounted.container.textContent
-    expect(text).toContain('2 × pending')
+    // The banner states the count and the instant it describes, so a listing
+    // that changes underfoot cannot be approved by surprise.
+    expect(text).toContain('⏸ 2 · pending')
+    expect(text).toContain('pendingAt')
     const all = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'approveAll')
     expect(all).toBeTruthy()
 
@@ -148,6 +151,7 @@ describe('bulk approval', () => {
     all.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await settle()
     expect(mounted.container.textContent).toContain('approveAllConfirm 2approveAllCount')
+    expect(mounted.container.textContent).toContain('pendingNote')
     expect(mounted.container.textContent).toContain('cancel')
 
     // Second click is the decision, and it names the server it applies to.
