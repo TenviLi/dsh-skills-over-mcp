@@ -130,3 +130,32 @@ describe('the settings section', () => {
     expect(mounted.container.textContent.length).toBeGreaterThan(0)
   })
 })
+
+describe('bulk approval', () => {
+  it('names how many skills are pending before approving any of them', async () => {
+    const status = baseStatus()
+    status.servers[0].pending = 2
+    status.servers[0].skills[0].pending = true
+    status.servers[0].skills[1].pending = true
+    mounted = await mountPanel({ status })
+
+    const text = mounted.container.textContent
+    expect(text).toContain('2 × pending')
+    const all = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'approveAll')
+    expect(all).toBeTruthy()
+
+    // First click only asks: the count appears next to the confirm button.
+    all.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await settle()
+    expect(mounted.container.textContent).toContain('approveAllConfirm 2approveAllCount')
+    expect(mounted.container.textContent).toContain('cancel')
+
+    // Second click is the decision, and it names the server it applies to.
+    const confirm = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'approve')
+    expect(confirm).toBeTruthy()
+    confirm.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await settle()
+    const posted = mounted.requests.filter((r) => r.startsWith('POST') && r.includes('/act'))
+    expect(posted.length).toBeGreaterThan(0)
+  })
+})

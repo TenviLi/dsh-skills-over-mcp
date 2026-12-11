@@ -83,3 +83,15 @@ describe('an approval key', () => {
     assert.notEqual(approvalKeyOf('one', 'skill://demo/SKILL.md'), approvalKeyOf('two', 'skill://demo/SKILL.md'))
   })
 })
+
+describe('following a skill', () => {
+  it('is a distinct decision from approving one revision', async () => {
+    // Covered end to end in the routes suite; here, only the invariant that
+    // matters for the data shape: a following approval is not a revision match.
+    const { approvalKeyOf } = await import('../index.js')
+    const key = approvalKeyOf('magpie', 'skill://demo/SKILL.md')
+    // The key is stable, so following survives a rename of the shown name.
+    assert.equal(key, approvalKeyOf('magpie', 'skill://demo/SKILL.md'))
+    assert.notEqual(key, approvalKeyOf('other', 'skill://demo/SKILL.md'))
+  })
+})

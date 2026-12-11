@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.2.0
+
+Bulk consent, and a way to stop asking.
+
+Quarantine without a bulk path is a feature nobody keeps: forty skills, forty
+clicks, and the first thing anyone does is switch it off. But a single "approve
+everything" button is worse if it hides what it approved.
+
+- **Approve all, scoped to a server, in two steps.** The first click opens a
+  sentence naming the count, the second does it. Not a modal — a dialog that
+  steals focus mid-task is the wrong shape for something reversible. Scoped
+  because approving a new server's skills is one decision; approving two
+  unrelated servers in one press is a different one.
+- **Following.** A per-skill delegation: accept future revisions without asking.
+  The other three levels are per revision, which is strict and, for a server
+  someone actually trusts, exhausting — every edit it makes would cost a click.
+  Following still records each revision it accepted, and the row stays marked so
+  nobody forgets they chose it. Reversible.
+- The server header now carries its pending count, so the number that decides
+  whether to bother with quarantine is visible where the decision is made.
+
+Verified end to end against a live server: three skills quarantined, approved in
+one action, returned to pending when the server changed a byte, and then one of
+them followed — accepted through two further revisions while the other two stayed
+pending.
+
+## 2.1.0
 ## 2.1.0
 
 Consent, which the plugin did not have. It could prove a skill was the one the

@@ -76,6 +76,15 @@ const DICT = {
     pending: '待批准',
     pendingHint: '这个版本还没被批准，模型不会自己开始用它。批准后绑定到当前版本；服务器改了任何文件，会重新变为待批准。',
     approve: '批准',
+    approveAll: '批准全部',
+    approveAllConfirm: '批准这',
+    approveAllCount: '项？',
+    approveAllHint: '批准这台服务器当前全部待批准技能。批准绑定到各自的当前版本，服务器之后改了哪个，哪个就重新待批准。',
+    cancel: '取消',
+    following: '持续信任',
+    followingHint: '服务器以后改这个技能时自动接受新版本，不再逐个批准。仍然记录每次接受的版本；可以随时取消。',
+    follow: '持续信任',
+    unfollow: '取消持续信任',
     revoke: '撤销批准',
     userOnly: '仅用户可调用',
     userOnlyHint: '模型不能自己开始用它，你可以。',
@@ -288,7 +297,9 @@ function SkillRow(props) {
     t,
     onExclude,
     onApprove,
-    onRevoke
+    onRevoke,
+    onFollow,
+    onUnfollow
   } = props;
   const tt = t ?? (key => EN[key] ?? key);
   const [open, setOpen] = React.useState(false);
@@ -424,7 +435,31 @@ function SkillRow(props) {
             padding: '2px 10px',
             cursor: 'pointer'
           }
-        }}>{tt('revoke')}</button> : null}{<button {...{
+        }}>{tt('revoke')}</button> : null}{skill.revision && skill.following === true ? <button {...{
+          type: 'button',
+          title: tt('followingHint'),
+          onClick: e => {
+            e.stopPropagation();
+            onUnfollow(skill.name);
+          },
+          style: {
+            fontSize: 11.5,
+            padding: '2px 10px',
+            cursor: 'pointer'
+          }
+        }}>{tt('unfollow')}</button> : skill.revision ? <button {...{
+          type: 'button',
+          title: tt('followingHint'),
+          onClick: e => {
+            e.stopPropagation();
+            onFollow(skill.name);
+          },
+          style: {
+            fontSize: 11.5,
+            padding: '2px 10px',
+            cursor: 'pointer'
+          }
+        }}>{tt('follow')}</button> : null}{<button {...{
           type: 'button',
           disabled: busy,
           onClick: e => {
@@ -449,7 +484,10 @@ function ServerCard(props) {
     onTest,
     busyName,
     results,
-    exclude
+    exclude,
+    confirming,
+    onApproveAll,
+    onConfirm
   } = props;
   // Its labels go through the dictionary like every other component's. The
   // line that did this was removed by a later edit, and the section rendered
@@ -481,7 +519,26 @@ function ServerCard(props) {
           fontFamily: MONO,
           fontSize: 13
         }
-      }}>{server.name}</strong>}{<Muted>{`${server.skills.length} skill(s) · ${loads} load(s) · ` + chips.join(' · ')}</Muted>}{<button {...{
+      }}>{server.name}</strong>}{<Muted>{`${server.skills.length} skill(s) · ${loads} load(s) · ` + chips.join(' · ')}</Muted>}{(server.pending ?? 0) === 0 ? null : <span {...{
+        style: { display: 'flex', gap: 6, alignItems: 'center' }
+      }}>{<span {...{
+          style: { color: '#d29922', fontSize: 11 }
+        }}>{server.pending + ' × ' + t('pending')}</span>}{confirming === server.name ? <span {...{
+          style: { display: 'flex', gap: 6, alignItems: 'center', fontSize: 11 }
+        }}>{t('approveAllConfirm') + ' ' + server.pending + t('approveAllCount')}{<button {...{
+            type: 'button',
+            onClick: () => onApproveAll(server.name),
+            style: { fontSize: 10.5, padding: '1px 8px', cursor: 'pointer' }
+          }}>{t('approve')}</button>}{<button {...{
+            type: 'button',
+            onClick: () => onConfirm(undefined),
+            style: { fontSize: 10.5, padding: '1px 8px', cursor: 'pointer' }
+          }}>{t('cancel')}</button>}</span> : <button {...{
+          type: 'button',
+          title: t('approveAllHint'),
+          onClick: () => onConfirm(server.name),
+          style: { fontSize: 10.5, padding: '1px 8px', cursor: 'pointer' }
+        }}>{t('approveAll')}</button>}</span>}{<button {...{
         type: 'button',
         onClick: () => props.onPull(server.name),
         title: t('pullHint'),
@@ -531,6 +588,8 @@ function ServerCard(props) {
         onExclude: name => void exclude(name),
         onApprove: name => void approve(name),
         onRevoke: name => void revoke(name),
+        onFollow: name => void decision('follow', name),
+        onUnfollow: name => void decision('unfollow', name),
         busy: busyName === s.name,
         result: results[s.name],
         onTest
@@ -1408,6 +1467,7 @@ function Panel(props) {
   const [busyName, setBusyName] = React.useState();
   const [results, setResults] = React.useState({});
   const [probing, setProbing] = React.useState();
+  const [confirming, setConfirming] = React.useState();
   const [tab, setTab] = React.useState('skills');
   const load = React.useCallback(async () => {
     setState(prev => ({
@@ -1499,12 +1559,12 @@ function Panel(props) {
       setPulling(undefined);
     }
   }, []);
-  const decision = React.useCallback(async (action, name) => {
+  const decision = React.useCallback(async (action, name, server) => {
     try {
       const response = await fetch(ACT_PATH, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action, name })
+        body: JSON.stringify({ action, name, server })
       });
       const answer = await response.json().catch(() => ({}));
       if (answer.status !== undefined) setState(prev => ({ ...prev, data: answer.status }));
@@ -1513,6 +1573,12 @@ function Panel(props) {
     }
   }, [load]);
   const approve = name => void decision('approve', name);
+  // Two clicks, not a modal: the first opens a sentence naming the count, the
+  // second does it. A dialog would steal focus mid-task for a reversible action.
+  const approveAll = server => {
+    setConfirming(undefined);
+    void decision('approve-all', undefined, server);
+  };
   const revoke = name => void decision('revoke', name);
   const exclude = React.useCallback(async name => {
     try {
@@ -1703,6 +1769,9 @@ function Panel(props) {
       onProbe: name => void probe(name),
       onPull: name => void pull(name),
       exclude,
+      confirming,
+      onConfirm: setConfirming,
+      onApproveAll: approveAll,
       pulling,
       probing,
       busyName,

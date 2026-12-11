@@ -105,9 +105,9 @@ export async function apply(ctx, config) {
   pool.raw = raw
   // Approvals outlive a restart: re-quarantining everything on boot would train
   // people to click approve without reading.
-  for (const [key, revision] of Object.entries(await loadApprovals(settings.cacheDir))) {
-    pool.approvals.set(key, revision)
-  }
+  const stored = await loadApprovals(settings.cacheDir)
+  for (const [key, revision] of Object.entries(stored.approved ?? {})) pool.approvals.set(key, revision)
+  for (const key of stored.following ?? []) pool.following.add(key)
   // The catalog lives inside a provider the registry pulls; nothing else can
   // ask this plugin what it found. A read-only route is how a page, a script or
   // a support thread can see it.
@@ -194,6 +194,12 @@ export async function apply(ctx, config) {
                     ? 'approve'
                     : body?.action === 'revoke'
                       ? 'revoke'
+                      : body?.action === 'approve-all'
+                        ? 'approve-all'
+                        : body?.action === 'follow'
+                          ? 'follow'
+                          : body?.action === 'unfollow'
+                            ? 'unfollow'
                   : body?.action === 'exclude'
                     ? 'exclude'
                     : body?.action === 'acknowledge'
@@ -301,6 +307,55 @@ export async function apply(ctx, config) {
             })
             return
           }
+          if (action === 'approve-all') {
+            // The intent behind adding a server is almost always this one, and
+            // making someone click forty times is how quarantine gets turned off.
+            // Scoped to a server when one is named: approving across unrelated
+            // servers in one press is a different decision, not a bigger one.
+            const serverFilter = typeof body?.server === 'string' ? body.server : undefined
+            const pending = pool.catalog.filter(
+              (c) =>
+                c.pending === true &&
+                c.revision &&
+                (serverFilter === undefined || c.locator?.server === serverFilter),
+            )
+            for (const candidate of pending) {
+              pool.approvals.set(approvalKeyOf(candidate.locator.server, candidate.locator.entry.uri), candidate.revision)
+            }
+            await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following)
+            pool.note(serverFilter, {
+              kind: 'config',
+              detail: `approved ${pending.length} pending skill(s)${serverFilter === undefined ? '' : ` on ${serverFilter}`}`,
+            })
+            await listSkills(pool, pool.settings, { force: true }).catch(() => undefined)
+            send(res, 200, { ok: true, approved: pending.length, status: buildStatus(pool) })
+            return
+          }
+          if (action === 'follow' || action === 'unfollow') {
+            const target = String(body?.name ?? '')
+            const candidate = pool.catalog.find((c) => c.name === target)
+            if (candidate === undefined) {
+              send(res, 404, { ok: false, error: `no skill called ${target} is in the catalog` })
+              return
+            }
+            const key = approvalKeyOf(candidate.locator.server, candidate.locator.entry.uri)
+            if (action === 'follow') {
+              pool.following.add(key)
+              // Following implies accepting the revision in hand; recording it
+              // keeps the log able to say what was accepted and when.
+              if (candidate.revision) pool.approvals.set(key, candidate.revision)
+            } else {
+              pool.following.delete(key)
+            }
+            await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following)
+            pool.note(candidate.locator.server, {
+              kind: 'config',
+              detail: `${action === 'follow' ? 'following' : 'no longer following'} ${target}`,
+            })
+            await listSkills(pool, pool.settings, { force: true }).catch(() => undefined)
+            send(res, 200, { ok: true, status: buildStatus(pool) })
+            return
+          }
           if (action === 'approve' || action === 'revoke') {
             const target = String(body?.name ?? '')
             const candidate = pool.catalog.find((c) => c.name === target)
@@ -318,7 +373,7 @@ export async function apply(ctx, config) {
             const key = approvalKeyOf(serverName, uri)
             if (action === 'approve') pool.approvals.set(key, revision)
             else pool.approvals.delete(key)
-            await saveApprovals(pool.settings.cacheDir, pool.approvals)
+            await saveApprovals(pool.settings.cacheDir, pool.approvals, pool.following)
             pool.note(serverName, {
               kind: 'config',
               detail: `${action === 'approve' ? 'approved' : 'revoked'} ${target} at ${revision.slice(0, 24)}…`,
@@ -373,7 +428,9 @@ export async function apply(ctx, config) {
             })
             return
           }
-          if (name === undefined) {
+          // `approve-all` acts on a whole server, so it is the one action that
+          // legitimately arrives without a name.
+          if (name === undefined && action !== 'approve-all') {
             send(res, 400, { ok: false, error: 'a name is needed' })
             return
           }
@@ -794,6 +851,17 @@ class ServerPool {
      * @type {Map<string, string>}
      */
     this.approvals = new Map()
+    /**
+     * Skills whose future revisions are accepted without asking again.
+     *
+     * The other three levels of trust are per revision, which is strict and, for
+     * a server someone actually trusts, exhausting: every edit it makes would
+     * cost a click. Following is that delegation made explicit — it still records
+     * the revision it accepted, so the log shows what arrived, and the row stays
+     * marked so nobody forgets they chose this.
+     * @type {Set<string>}
+     */
+    this.following = new Set()
     /** @type {(() => void) | undefined} */
     this.invalidate = undefined
     /** @type {NodeJS.Timeout | undefined} */
@@ -990,7 +1058,7 @@ async function listSkills(pool, settings, options) {
       let kept = 0
       let left = 0
       for (const entry of reply.entries) {
-        const candidate = candidateOf(name, server, entry, settings, pool.approvals)
+        const candidate = candidateOf(name, server, entry, settings, pool.approvals, pool.following)
         if (candidate === undefined || !allowed(conf, candidate.name, entry)) {
           left += 1
           continue
@@ -1271,7 +1339,7 @@ async function saveOverride(cacheDir, config) {
 async function loadApprovals(cacheDir) {
   try {
     const parsed = JSON.parse(await readFile(join(cacheDir, APPROVALS_FILE), 'utf8'))
-    return parsed !== null && typeof parsed === 'object' && typeof parsed.approved === 'object' ? parsed.approved : {}
+    return parsed !== null && typeof parsed === 'object' ? parsed : {}
   } catch {
     return {}
   }
@@ -1283,9 +1351,12 @@ async function loadApprovals(cacheDir) {
  * @param {Map<string, string>} approvals - server+uri keys to revisions.
  * @returns {Promise<void>} resolves once written.
  */
-async function saveApprovals(cacheDir, approvals) {
+async function saveApprovals(cacheDir, approvals, following) {
   await mkdir(cacheDir, { recursive: true })
-  await writeFile(join(cacheDir, APPROVALS_FILE), `${JSON.stringify({ approved: Object.fromEntries(approvals) }, null, 2)}\n`)
+  await writeFile(
+    join(cacheDir, APPROVALS_FILE),
+    `${JSON.stringify({ approved: Object.fromEntries(approvals), following: [...following].sort() }, null, 2)}\n`,
+  )
 }
 
 /**
@@ -1496,6 +1567,7 @@ function buildStatus(pool) {
       modelInvocable: c.invocation?.modelInvocable !== false,
       ...(c.pending === true ? { pending: true } : {}),
       ...(c.userOnly === true ? { userOnly: true } : {}),
+      ...(c.following === true ? { following: true } : {}),
       ...(pool.changes.has(c.name) ? { changed: pool.changes.get(c.name) } : {}),
       files,
       bytes,
@@ -1526,6 +1598,7 @@ function buildStatus(pool) {
       skillsExtension: server.servesSkills,
       directoryRead: server.readsDirectories,
       ...(pool.errors.has(name) ? { error: pool.errors.get(name) } : {}),
+      pending: skills.filter((k) => k.pending === true).length,
       ...(server.latency === undefined ? {} : { latency: server.latency }),
       ...(server.latencyHistory === undefined ? {} : { latencyHistory: server.latencyHistory }),
       skills,
@@ -1736,9 +1809,10 @@ export function approvalKeyOf(server, uri) {
  * @param {SkillEntry} entry - the catalog entry.
  * @param {ResolvedSettings} settings - the resolved settings.
  * @param {Map<string, string>} approvals - approved revisions, keyed by server and uri.
+ * @param {Set<string>} follow - skills whose future revisions are accepted.
  * @returns {any} the candidate, or undefined when the row's limits exclude it.
  */
-function candidateOf(serverName, server, entry, settings, approvals) {
+function candidateOf(serverName, server, entry, settings, approvals, follow) {
   // A local ceiling below the extension's 16 MiB, for a deployment that would
   // rather not hand the cache a very large file.
   const cap = server.conf?.maxFileBytes ?? 0
@@ -1765,7 +1839,9 @@ function candidateOf(serverName, server, entry, settings, approvals) {
   const noModel = front[NO_MODEL_INVOCATION] === true || front[NO_MODEL_INVOCATION] === 'true'
   const dynamic = entry.resources === 'dynamic'
   const revision = revisionOf(entry)
-  const approved = revision !== '' && approvals.get(approvalKeyOf(serverName, entry.uri)) === revision
+  const key = approvalKeyOf(serverName, entry.uri)
+  const following = revision !== '' && follow.has(key)
+  const approved = revision !== '' && (following || approvals.get(key) === revision)
   const quarantined = settings.newSkills === 'quarantine' && revision !== '' && !approved
   // The model may not start: a skill whose publisher said so, one the user marked
   // user-only, one waiting for approval, and a generated skill — which can never
@@ -1778,6 +1854,7 @@ function candidateOf(serverName, server, entry, settings, approvals) {
     tokens: estimateTokens(description),
     revision,
     ...(quarantined ? { pending: true } : {}),
+    ...(following ? { following: true } : {}),
     ...(userOnly && !quarantined ? { userOnly: true } : {}),
     invocation: { modelInvocable, userInvocable: true },
     source: 'custom',
