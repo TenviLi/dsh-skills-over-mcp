@@ -183,6 +183,7 @@ export async function apply(ctx, config) {
           const body = await readJson(req)
           const name = typeof body?.name === 'string' ? body.name : undefined
           const uri = typeof body?.uri === 'string' ? body.uri : undefined
+          /** @type {string} */
           const action =
             body?.action === 'refresh'
               ? 'refresh'
