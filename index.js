@@ -11,7 +11,7 @@
  * @module
  */
 
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 
 import Schema from '@deepseek-ai/schemastery'
 
@@ -615,6 +615,7 @@ export const Config = Schema.object({
   allowDynamic: Schema.boolean().default(false).description('Let the user load skills whose content is generated and therefore unpinnable. The model never starts one.'),
   newSkills: Schema.union(['trust', 'review', 'pin']).default('review').description('How much a skill’s arrival and later changes are gated: trust never gates, review marks for later reading, pin waits for approval of each revision.'),
   maxSkillBytes: Schema.natural().default(65_536).description('Refuse to load a skill whose body is larger than this; the body goes straight into the context.'),
+  cacheMaxBytes: Schema.natural().default(268_435_456).description('How large the materialized cache may grow before the least recently used skill is dropped; 0 keeps it unbounded.'),
   cacheDir: Schema.string().description('Where those files are written; empty uses a default under DSH_HOME.'),
   refreshMs: Schema.natural().default(300_000).description('Re-read interval when a server sends no `ttlMs`.'),
   catalogCacheMs: Schema.natural().default(30_000).description('How long a catalog may be reused without asking the server again, whatever `ttlMs` it sent; 0 disables the reuse.'),
@@ -660,6 +661,7 @@ export const Config = Schema.object({
  * @property {boolean} allowDynamic - let the user load skills that cannot be verified.
  * @property {'trust'|'review'|'pin'} newSkills - how much arrival and change are gated.
  * @property {number} maxSkillBytes - the largest body that may enter the context.
+ * @property {number} cacheMaxBytes - how large the materialized cache may grow; 0 is unbounded.
  * @property {boolean} verifyEveryLoad - hash and compare on every load.
  * @property {string} cacheDir - where those files and the status go.
  * @property {number} refreshMs - re-read interval absent a `ttlMs`.
@@ -736,6 +738,7 @@ function readConfig(config) {
     allowDynamic: raw.allowDynamic === true,
     newSkills: normalizePolicy(raw.newSkills),
     maxSkillBytes: Number.isInteger(raw.maxSkillBytes) && raw.maxSkillBytes > 0 ? Number(raw.maxSkillBytes) : 65_536,
+    cacheMaxBytes: Number.isInteger(raw.cacheMaxBytes) && raw.cacheMaxBytes >= 0 ? Number(raw.cacheMaxBytes) : 268_435_456,
     cacheDir: typeof raw.cacheDir === 'string' && raw.cacheDir !== '' ? raw.cacheDir : defaultCacheDir(),
     // Writing a skill's files is what lets a body reference them; turning it
     // off leaves the skill readable and its supporting files unreachable.
@@ -924,6 +927,14 @@ class ServerPool {
      * @type {Map<string, string[]>}
      */
     this.signals = new Map()
+    /**
+     * A running total for the cache, filled on the first write and kept in step
+     * afterwards. Unknown rather than zero until then: an empty cache and an
+     * unmeasured one are different things, and a snapshot per load would be
+     * real work for a number only the panel reads.
+     * @type {number | undefined}
+     */
+    this.cacheBytes = undefined
     /** @type {(() => void) | undefined} */
     this.invalidate = undefined
     /** @type {NodeJS.Timeout | undefined} */
@@ -1650,6 +1661,42 @@ async function walkFiles(dir) {
   return { files, bytes, updatedAt: newest === 0 ? undefined : new Date(newest).toISOString() }
 }
 
+/**
+ * Which cached skills to drop so that one more fits.
+ *
+ * Pure by design: the decision is the part worth testing, and it needs no
+ * filesystem. Eviction is always safe because a materialized skill is a derived
+ * artifact — the body is read from the server on every load, so a dropped file
+ * costs a re-fetch later and never changes what the model sees.
+ *
+ * Oldest first, by the write time recorded on the directory: the closest cheap
+ * thing to a last-use clock, and it survives a restart, which an in-memory LRU
+ * list does not.
+ *
+ * @param {Array<{path: string, bytes: number, updatedAt?: string}>} entries - what the cache holds.
+ * @param {number} incomingBytes - how much the next skill needs.
+ * @param {number} maxBytes - the budget; 0 means unbounded.
+ * @param {string} [exceptPath] - the skill being written, which must not evict itself.
+ * @returns {{drop: Array<{path: string, bytes: number}>, freed: number, fits: boolean}} the plan.
+ */
+export function evictionPlan(entries, incomingBytes, maxBytes, exceptPath) {
+  const total = entries.reduce((n, e) => n + Number(e.bytes || 0), 0)
+  if (!(maxBytes > 0) || total + incomingBytes <= maxBytes) {
+    return { drop: [], freed: 0, fits: true }
+  }
+  const candidates = entries
+    .filter((e) => e.path !== exceptPath)
+    .sort((a, b) => Date.parse(a.updatedAt ?? '') - Date.parse(b.updatedAt ?? ''))
+  const drop = []
+  let freed = 0
+  for (const candidate of candidates) {
+    if (total - freed + incomingBytes <= maxBytes) break
+    drop.push({ path: candidate.path, bytes: candidate.bytes })
+    freed += Number(candidate.bytes || 0)
+  }
+  return { drop, freed, fits: total - freed + incomingBytes <= maxBytes }
+}
+
 function buildStatus(pool) {
   const byServer = new Map()
   for (const c of pool.catalog) {
@@ -1736,6 +1783,10 @@ function buildStatus(pool) {
     // What the catalog costs the model, which is the number a user can act on:
     // every description here is carried on every request.
     policy: pool.settings.newSkills,
+    cache: {
+      bytes: pool.cacheBytes,
+      max: pool.settings.cacheMaxBytes,
+    },
     catalogBudget: {
       tokens: servers.reduce((n, s) => n + s.skills.reduce((m, k) => m + (k.tokens ?? 0), 0), 0),
       unused: servers.reduce(
@@ -1787,10 +1838,50 @@ async function writeStatus(pool) {
  * @param {AbortSignal | undefined} signal - cancels the work.
  * @returns {Promise<string>} the directory the skill now lives in.
  */
+/**
+ * Drop the least recently used cached skills until one more fits.
+ *
+ * @param {ServerPool} pool - holds the cache and its running total.
+ * @param {number} incoming - how many bytes the next skill needs.
+ * @param {string} exceptPath - the skill being written, which must not evict itself.
+ * @returns {Promise<{fits: boolean, dropped: number, freed: number}>} what happened.
+ */
+async function makeRoom(pool, incoming, exceptPath) {
+  const max = pool.settings.cacheMaxBytes ?? 0
+  if (max === 0) return { fits: true, dropped: 0, freed: 0 }
+  const snapshot = await cacheSnapshot(pool)
+  pool.cacheBytes = snapshot.totals.bytes
+  const plan = evictionPlan(/** @type {any} */ (snapshot.entries), incoming, max, exceptPath)
+  for (const victim of plan.drop) await rm(victim.path, { recursive: true, force: true })
+  if (plan.drop.length > 0) {
+    pool.cacheBytes = undefined
+    pool.note(undefined, {
+      kind: 'materialize',
+      level: 'warn',
+      detail: `cache over budget: dropped ${plan.drop.length} least recently used skill(s), ${plan.freed} byte(s)`,
+    })
+  }
+  return { fits: plan.fits, dropped: plan.drop.length, freed: plan.freed }
+}
+
 async function materialize(pool, server, entry, shown, signal) {
   if (entry.resources === 'dynamic') throw new Error('a generated skill has no manifest to write from')
   const root = resolve(pool.settings.cacheDir, server.name, shown)
+  // Make room before writing, not after: a cache that overshoots its budget and
+  // then trims is a cache that can fill a disk while it works.
+  const need = entry.resources.reduce((n, f) => n + Number(f.size || 0), 0)
+  const room = await makeRoom(pool, need, root)
+  if (room.fits === false) {
+    pool.note(server.name, {
+      kind: 'materialize',
+      level: 'warn',
+      ok: false,
+      detail: `${shown}: its files (${need} bytes) do not fit in cacheMaxBytes, so they were not written`,
+    })
+    return undefined
+  }
   let written = 0
+  let writtenBytes = 0
   for (const file of entry.resources) {
     const relative = file.uri.startsWith(entry.uri.replace(/\/SKILL\.md$/, '/'))
       ? file.uri.slice(entry.uri.replace(/\/SKILL\.md$/, '/').length)
@@ -1821,7 +1912,15 @@ async function materialize(pool, server, entry, shown, signal) {
     await mkdir(dirname(target), { recursive: true })
     await writeFile(target, bytes)
     written += 1
+    writtenBytes += bytes.byteLength
   }
+  // The directory's mtime is the LRU clock: cheap, and it survives a restart.
+  if (written > 0) await utimes(root, new Date(), new Date()).catch(() => {})
+  // After a write the running total is no longer trustworthy — files that
+  // already matched were skipped, so the delta is not the whole skill. Mark it
+  // unknown rather than report a number that is quietly wrong; the cache route
+  // computes the exact figure when someone asks.
+  if (writtenBytes > 0) pool.cacheBytes = undefined
   if (written > 0) {
     pool.note(server.name, {
       kind: 'materialize',

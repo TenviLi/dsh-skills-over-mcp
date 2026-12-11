@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.1.0
+
+The cache had no ceiling: materialized files lived until someone deleted them by
+hand. It has one now, with LRU eviction.
+
+- **`cacheMaxBytes`**, default 256 MiB, `0` for unbounded. Before writing a
+  skill's files, the least recently used skills are dropped until it fits.
+- **Eviction is safe by construction.** A materialized skill is a derived
+  artifact: the body is read from the server on every load, so a dropped file
+  costs a re-fetch later and never changes what the model sees. That is what
+  makes aggressive management acceptable here.
+- **The LRU clock is the directory's mtime**, touched on each write. Cheap, and
+  it survives a restart — an in-memory list would forget everything and evict
+  arbitrarily after a reboot.
+- **A skill larger than the whole budget is not written, and not refused.** Its
+  files are skipped with a recorded reason, because the body is what the model
+  needs and the supporting files are an optimization.
+- **The catalog does not have to fit.** Files are written on load, not on
+  listing, so a large catalog costs nothing until a skill is actually used —
+  which is also why `maxSkills` and `cacheMaxBytes` answer different questions.
+
+Verified live under a 900-byte budget: three skills loaded in turn, two evicted,
+one kept, and the audit recorded `dropped 2 least recently used skill(s), 896
+byte(s)`.
+
+`status.cache.bytes` reports `null` rather than a stale number once a write has
+happened; `GET /cache` computes the exact figure.
+
+## 3.0.1
 ## 3.0.1
 
 Four defects the panel's own screenshots exposed, all in the configure tab.

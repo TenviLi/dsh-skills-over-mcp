@@ -82,6 +82,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 | `newSkills` | `'review'` | Trust policy: `trust` never gates, `review` marks without gating, `pin` waits for each revision (old `on`→`trust`, `quarantine`→`pin`) |
 | `maxSkillBytes` | `65536` | Refuse a body larger than this — the body goes straight into the context |
 | `cacheDir` | `$DSH_HOME/mcp-skill-cache` | Where those files go; a temporary directory without a profile |
+| `cacheMaxBytes` | `268435456` | Ceiling for the cache; the least recently written skill is dropped past it. `0` is unbounded |
 | `refreshMs` | `300000` | Re-read interval when a server sends no `ttlMs` |
 | `catalogCacheMs` | `30000` | The longest a catalog is reused without asking again; `0` disables reuse. **The lower of this and the server's `ttlMs`** |
 | `descriptionMaxChars` | `1024` | How much of each description reaches the catalog — a **context budget** |
@@ -169,6 +170,7 @@ A change is a **reading record**, not a gate: the panel shows how many revisions
 - **One-click exclude** for a skill that is never used or expensive: the pattern goes into that server's `exclude` and the skill leaves the catalog at once; delete the pattern to bring it back.
 - **Content-change detection**: the digest signature of each skill is remembered, so a server rewriting one shows as `● changed` with the previous and current digest, and is written to the audit log. The baseline is in memory, so a restart rebuilds it rather than reporting everything as changed.
 - **Pull**: fetch every skill of a server (or of all of them) into the cache, checked, so a first real use does not wait on the network.
+- **The cache has a ceiling, with LRU eviction**: room is made before writing, oldest mtime first — touched on every write, and it survives a restart. Eviction is always safe because a materialized skill is derived: the body is read from the server on every load. A skill larger than the whole budget is not written but still loads, since the body is what the model needs. A large catalog costs nothing until a skill is used, because files are written on load.
 - **The cache, listed**: what has been materialized, with its file count, size and write time, removable one at a time or wholesale — removing one leaves the catalog alone, and the next load fetches it again.
 - **A connectivity probe**: one click times reaching each server and a `skills/list` round trip, kept on its card, with the last twenty samples. A catalog says what a server published; a probe says whether it is healthy **now**.
 - **Loads, last load and refusals** per skill.
