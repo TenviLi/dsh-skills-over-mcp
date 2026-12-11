@@ -11,7 +11,7 @@
  * @module
  */
 
-import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 
 import Schema from '@deepseek-ai/schemastery'
 
@@ -59,6 +59,14 @@ const DEFAULT_MAX_SKILLS = 100
 
 /** How much of one skill's description reaches the model's catalog. */
 const DEFAULT_CATALOG_CACHE_MS = 30_000
+/**
+ * The two per-skill limits the extension fixes so servers know what every
+ * conforming host accepts: 512 entries, 16 MiB counted over the manifest.
+ * A host MUST support skills up to these and MAY support larger; this one
+ * declines larger, and says why, which the specification asks for.
+ */
+const MAX_RESOURCES = 512
+const MAX_SKILL_BYTES = 16 * 1024 * 1024
 const DEFAULT_AUDIT_ENTRIES = 500
 const DEFAULT_DESCRIPTION_MAX = 1024
 
@@ -89,6 +97,11 @@ const NO_MODEL_INVOCATION = 'disable-model-invocation'
  */
 export async function apply(ctx, config) {
   const base = readConfig(config)
+  const unsafe = unsafeCacheDir(base.cacheDir)
+  if (unsafe !== undefined) {
+    // Fail loudly at activation instead of quietly creating local skills.
+    throw new Error(`mcp-skills: cacheDir is unsafe — ${unsafe}`)
+  }
   const cacheDir =
     typeof config?.cacheDir === 'string' && config.cacheDir !== '' ? config.cacheDir : base.cacheDir
   // What the panel saved wins over the patch: it is the newer instruction, and
@@ -678,6 +691,25 @@ export const Config = Schema.object({
  * @param {unknown} config - what the patch supplied.
  * @returns {ResolvedSettings} the resolved settings.
  */
+/**
+ * Refuse a cache directory that would be discovered as a filesystem skill.
+ *
+ * The specification requires cached MCP content to live outside every
+ * filesystem-skill discovery path, because a second copy that a discovery scan
+ * can find would become a local skill with its own standing. This host's
+ * discovery roots are not enumerable from a plugin, so the check is a
+ * conservative one: any path with a `skills` segment is refused.
+ *
+ * @param {string} dir - the configured cache directory.
+ * @returns {string | undefined} a reason to refuse, when it is unsafe.
+ */
+function unsafeCacheDir(dir) {
+  if (typeof dir !== 'string' || dir === '') return undefined
+  const segments = dir.split(/[\\/]+/).map((part) => part.toLowerCase())
+  if (!segments.includes('skills')) return undefined
+  return `${dir} is inside a directory named "skills", where a discovery scan would find the cached copies as local skills`
+}
+
 function readConfig(config) {
   const raw = /** @type {any} */ (config ?? {})
   const list = raw.servers
@@ -1131,7 +1163,24 @@ async function listSkills(pool, settings, options) {
       let kept = 0
       let left = 0
       for (const entry of reply.entries) {
-        const candidate = candidateOf(name, server, entry, settings, pool.approvals, pool.following)
+        let candidate = candidateOf(name, server, entry, settings, pool.approvals, pool.following)
+        if (candidate !== undefined) {
+          // Two entries in one listing may share a name; the specification
+          // requires disambiguating them rather than letting one win. The
+          // distinguishing segment comes from the uri, which is the identity.
+          const taken = new Set(candidates.map((c) => c.name))
+          if (taken.has(candidate.name)) {
+            const segment = String(entry.uri)
+              .replace(/^skill:\/\//, '')
+              .split('/')
+              .slice(0, -1)
+              .filter((part) => part !== server?.name && part !== '')
+              .slice(-1)[0]
+            const disambiguated = segment === undefined || segment === '' ? `${candidate.name}-2` : `${candidate.name}-${kebab(segment)}`
+            warn(pool.ctx, `${name}: two entries are called ${candidate.name}; showing ${disambiguated} for ${entry.uri}`)
+            candidate = { ...candidate, name: disambiguated, collidedWith: candidate.name }
+          }
+        }
         if (candidate === undefined || !allowed(conf, candidate.name, entry)) {
           left += 1
           continue
@@ -1254,8 +1303,8 @@ async function loadSkill(pool, candidate, options) {
         source: candidate.source,
         provider: PROVIDER,
         ...(candidate.resourceBase === undefined ? {} : { resourceBase: candidate.resourceBase }),
-        content: body,
-        metadata: entry.frontmatter,
+        content: `<!-- served by the MCP server "${locator.server}" as ${entry.uri}; not re-verified on this load -->\n\n${body}`,
+        metadata: { ...entry.frontmatter, 'x-mcp-origin': locator.server, 'x-mcp-uri': entry.uri },
       }
     }
     // A deployment may choose to verify a skill once rather than on every load.
@@ -1279,8 +1328,8 @@ async function loadSkill(pool, candidate, options) {
         source: candidate.source,
         provider: PROVIDER,
         ...(candidate.resourceBase === undefined ? {} : { resourceBase: candidate.resourceBase }),
-        content: body,
-        metadata: entry.frontmatter,
+        content: `<!-- served by the MCP server "${locator.server}" as ${entry.uri}; not re-verified on this load -->\n\n${body}`,
+        metadata: { ...entry.frontmatter, 'x-mcp-origin': locator.server, 'x-mcp-uri': entry.uri },
       }
     }
 
@@ -1529,7 +1578,13 @@ async function reconfigure(pool, next, raw) {
     server.ctx = pool.ctx
     servers.set(entry.name, server)
   }
-  for (const [name, server] of kept) if (!servers.has(name)) await server.close().catch(() => {})
+  for (const [name, server] of kept) {
+    if (servers.has(name)) continue
+    await server.close().catch(() => {})
+    // The specification asks a host to drop a removed server's cached content:
+    // it is derived from a server the user no longer trusts enough to configure.
+    await rm(join(pool.settings.cacheDir, name), { recursive: true, force: true }).catch(() => {})
+  }
   pool.servers = servers
   pool.catalog = []
   pool.catalogAt = 0
@@ -1659,6 +1714,16 @@ async function walkFiles(dir) {
     }
   }
   return { files, bytes, updatedAt: newest === 0 ? undefined : new Date(newest).toISOString() }
+}
+
+/**
+ * The name to put in a message about an entry that was not turned into a candidate.
+ * @param {SkillEntry} entry - the catalog entry.
+ * @returns {string} whatever name it declared, or its uri.
+ */
+function front_display_name(entry) {
+  const name = entry?.frontmatter?.name
+  return typeof name === 'string' && name !== '' ? name : String(entry?.uri ?? '?')
 }
 
 /**
@@ -1900,6 +1965,8 @@ async function materialize(pool, server, entry, shown, signal) {
     } catch {
       // absent, or unreadable: fetched below
     }
+    // A read-only cached file has to be made writable before it can be replaced.
+    await chmod(target, 0o600).catch(() => {})
     const bytes = await server.readResource(file.uri, signal)
     if (bytes === undefined) throw new Error(`the server no longer serves ${file.uri}`)
     if (bytes.byteLength !== file.size) {
@@ -1910,7 +1977,13 @@ async function materialize(pool, server, entry, shown, signal) {
       throw new Error(`${file.uri} has digest ${got}, and its entry says ${file.digest}`)
     }
     await mkdir(dirname(target), { recursive: true })
+    // A cached file is never modified in place: it is written once and made
+    // read-only. The specification's alternative — recomputing the digest on
+    // every access — is not available here, because the reader is the model's
+    // own file tool rather than this plugin.
+    await chmod(target, 0o400).catch(() => {})
     await writeFile(target, bytes)
+    await chmod(target, 0o400).catch(() => {})
     written += 1
     writtenBytes += bytes.byteLength
   }
@@ -2062,6 +2135,16 @@ function candidateOf(serverName, server, entry, settings, approvals, follow) {
   if (cap > 0 && entry.resources !== 'dynamic' && entry.resources.some((r) => Number(r.size) > cap)) {
     warn(server.ctx, `${serverName}/${entry.frontmatter?.name}: a file is larger than maxFileBytes ${cap}`)
     return undefined
+  }
+  if (entry.resources !== 'dynamic') {
+    const total = entry.resources.reduce((n, r) => n + Number(r.size || 0), 0)
+    if (entry.resources.length > MAX_RESOURCES || total > MAX_SKILL_BYTES) {
+      warn(
+        server.ctx,
+        `${serverName}/${front_display_name(entry)}: ${entry.resources.length} files, ${total} bytes — over the extension's limits (512 files, 16 MiB)`,
+      )
+      return undefined
+    }
   }
   const front = entry.frontmatter
   const declared = typeof front.name === 'string' ? front.name : ''

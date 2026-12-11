@@ -224,6 +224,10 @@ GET    /api/dsh-skills-over-mcp/cache  what is materialized, and how large
 DELETE /api/dsh-skills-over-mcp/cache  ?server=&skill= one, a server, or all
 ```
 
+## Conformance
+
+Checked against the 54 host obligations in SEP-2640: **46 met, 6 partial, 2 not met**, with the evidence and the two failures written out — [docs/CONFORMANCE.md](docs/CONFORMANCE.md).
+
 ## Limits
 
 > [!WARNING]

@@ -1,5 +1,40 @@
 # Changelog
 
+## 3.2.0
+
+An audit against SEP-2640's 54 host obligations, and the fixes it produced.
+The full table, with evidence and the two failures, is `docs/CONFORMANCE.md`.
+
+Fixed because the specification says **MUST**:
+
+- **Provenance travels with the content.** A loaded skill now begins with a
+  comment naming the server and its uri, and its metadata carries
+  `x-mcp-origin` / `x-mcp-uri`. The requirement is that the model can tell an
+  MCP-served skill from a local one at the moment the text enters its context —
+  a name prefix alone does not survive `namespace: false`.
+- **Per-skill limits are enforced.** 512 resources and 16 MiB, counted over the
+  manifest, are what every conforming host must accept; a skill beyond them is
+  declined with a reason recorded, which the specification also asks for.
+- **Same-listing name collisions are disambiguated** by a path segment from the
+  uri, instead of letting one entry win silently.
+- **Cached files are read-only.** Written once, `chmod 0400`; a replacement
+  restores write permission first. This is a partial answer to the cache rule —
+  see the failure below.
+- **A cache directory inside a `skills` path is refused at activation**, because
+  a discovery scan would find those copies and treat them as local skills.
+- **Removing a server removes its cached content**, as the specification asks.
+
+Not met, and stated as such in the document rather than buried:
+
+1. The cache rule offers two options — a location only the host can write, or
+   re-hashing on every access. The reader here is the model's own file tool, not
+   this plugin, so neither can be guaranteed with the model on the same UID.
+   `chmod 0400` raises the bar; it is not a boundary.
+2. `resources/directory/read` is not implemented. Optional in the specification,
+   and materialization already lets the model list a directory with ordinary
+   file tools, but the capability is absent.
+
+## 3.1.0
 ## 3.1.0
 
 The cache had no ceiling: materialized files lived until someone deleted them by

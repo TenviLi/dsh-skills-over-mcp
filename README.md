@@ -230,6 +230,10 @@ DELETE /api/dsh-skills-over-mcp/cache  ?server=&skill= 删一个 / 按服务器 
 curl -s 'localhost:PORT/api/dsh-skills-over-mcp/log?level=warn&limit=50' | jq -r '.records[] | "\(.at) \(.kind) \(.detail)"'
 ```
 
+## 一致性
+
+对照 SEP-2640 的 54 条宿主侧义务逐条核对：**46 条满足、6 条部分满足、2 条不满足**，含证据表与不合规项说明 —— [docs/CONFORMANCE.md](docs/CONFORMANCE.md)。
+
 ## 限制
 
 > [!WARNING]
