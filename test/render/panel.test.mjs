@@ -8,7 +8,7 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { mountPanel, baseConfig, baseStatus, settle } from './harness.mjs'
+import { click, mountPanel, baseConfig, baseStatus, settle } from './harness.mjs'
 
 /** @type {Awaited<ReturnType<typeof mountPanel>> | undefined} */
 let mounted
@@ -128,6 +128,46 @@ describe('the settings section', () => {
     // Either the row degrades or the boundary shows its message; what must not
     // happen is an empty container.
     expect(mounted.container.textContent.length).toBeGreaterThan(0)
+  })
+})
+
+describe('inspecting a skill\'s files', () => {
+  const files = {
+    ok: true,
+    name: 'magpie-demo',
+    server: 'magpie',
+    uri: 'skill://demo/SKILL.md',
+    revision: 'rev',
+    files: ['skill://demo/SKILL.md', 'skill://demo/references/FORMS.md'],
+    binary: false,
+    bytes: 40,
+    body: '# Demo\nline one\nline two',
+    previous: '# Demo\nline one',
+  }
+
+  it('opens a two-pane view with a tree and a line-numbered body', async () => {
+    mounted = await mountPanel({
+      status: baseStatus(),
+      onFetch: (url) => (url.includes('/skill') ? files : undefined),
+    })
+    // The row's actions live in its expanded section, so expand first.
+    const toggle = [...mounted.container.querySelectorAll('span')].find((s) => /[▸▾]\s*magpie-demo/.test(s.textContent))
+    expect(toggle).toBeTruthy()
+    await click(toggle)
+
+    const labels = [...mounted.container.querySelectorAll('button')].map((b) => b.textContent)
+    const view = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'viewBody')
+    expect(view, labels.join(' | ')).toBeTruthy()
+    await click(view)
+
+    const text = mounted.container.textContent
+    expect(text).toContain('SKILL.md')
+    expect(text).toContain('references')
+    expect(text).toContain('FORMS.md')
+    // Line numbers prove it is a code view rather than a blob of text.
+    expect(text).toContain('1')
+    // The diff header appears because a previous revision exists.
+    expect(text).toContain('bodyPrev')
   })
 })
 

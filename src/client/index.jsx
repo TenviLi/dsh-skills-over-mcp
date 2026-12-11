@@ -1,6 +1,6 @@
 import React from 'react'
 
-import { diffLines, diffSummary } from './diff.js'
+import { diffLines, diffSummary, fileTree } from './diff.js'
 
 const NS = 'dsh-skills-over-mcp';
 const DICT = {
@@ -92,6 +92,7 @@ const DICT = {
     bodyPrev: '与上次已阅版本的差异',
     bodyNoPrev: '还没有已阅的版本可比对。标记已阅后会保存当时的内容，之后改动能逐行对比。',
     bodyLines: '行',
+    bodyBinary: '二进制文件，不显示内容',
     markRead: '标记已阅',
     markReadAll: '全部标记已阅',
     markReadHint: '记录你「看过这个版本」。不改任何行为，只让计数归零——它是一份阅读记录，不是闸门。',
@@ -329,54 +330,112 @@ function BodyToggle(props) {
 }
 
 /**
- * A skill's body, read-only, with what changed since it was last reviewed.
+ * A skill's files: a tree on the left, one file read-only on the right.
  *
- * Read-only is a decision, not a limit: the content belongs to a server, and an
- * editor here would imply a local ownership the user does not have. What the
- * panel owes them is the text and the difference, so a change can be judged
- * rather than clicked past.
+ * Not an editor, deliberately: the content belongs to a server, and an editor
+ * would imply a local ownership the user does not have. What the panel owes them
+ * is the structure and the text, so a change can be judged rather than clicked
+ * past — which is why the body also shows a line diff against the revision last
+ * reviewed.
  */
 function BodyView(props) {
   const { name, t } = props;
+  const [selected, setSelected] = React.useState();
+  const [collapsed, setCollapsed] = React.useState(() => new Set());
   const [state, setState] = React.useState({ loading: true });
 
   React.useEffect(() => {
     let live = true;
     setState({ loading: true });
-    fetch(`${SKILL_PATH}?name=${encodeURIComponent(name)}`)
+    const query = selected === undefined ? '' : `&file=${encodeURIComponent(selected)}`;
+    fetch(`${SKILL_PATH}?name=${encodeURIComponent(name)}${query}`)
       .then((r) => r.json())
       .then((data) => { if (live) setState({ loading: false, data }); })
       .catch((error) => { if (live) setState({ loading: false, error: String(error) }); });
     return () => { live = false; };
-  }, [name]);
+  }, [name, selected]);
+
+  const data = state.data ?? {};
+  // The tree comes from the first response and stays put while files are
+  // switched, so the layout does not jump on every click.
+  const [allFiles, setAllFiles] = React.useState();
+  React.useEffect(() => {
+    if (Array.isArray(data.files) && allFiles === undefined) setAllFiles(data.files);
+  }, [data.files, allFiles]);
+  const tree = allFiles === undefined
+    ? undefined
+    : fileTree(allFiles, allFiles.find((u) => /\/SKILL\.md$/.test(u)) ?? allFiles[0], collapsed);
 
   if (state.loading === true) return <div style={{ fontSize: 11.5, opacity: 0.7 }}>{t('bodyLoading')}</div>;
   if (state.error !== undefined) return <div style={{ fontSize: 11.5 }}>{state.error}</div>;
-  const data = state.data ?? {};
   if (data.ok !== true) return <div style={{ fontSize: 11.5, color: '#d29922' }}>{t('bodyRefused')}: {data.error}</div>;
 
-  const diff = typeof data.previous === 'string' ? diffLines(data.previous, data.body) : undefined;
+  const diff = typeof data.previous === 'string' && selected === undefined ? diffLines(data.previous, data.body) : undefined;
   const moved = diff === undefined ? undefined : diffSummary(diff);
-  const line = (kind, text, key) => <div key={key} style={{
-    fontFamily: MONO,
-    fontSize: 10.5,
-    whiteSpace: 'pre-wrap',
-    padding: '0 4px',
-    background: kind === 'added' ? 'color-mix(in srgb, #3fb950 18%, transparent)'
-      : kind === 'removed' ? 'color-mix(in srgb, #f85149 18%, transparent)' : 'transparent',
-    opacity: kind === 'same' ? 0.75 : 1
-  }}>{(kind === 'added' ? '+ ' : kind === 'removed' ? '- ' : '  ') + text}</div>;
+  // Extension decides the presentation, the way a file viewer dispatches on
+  // extension: JSON is re-indented because a minified manifest is unreadable,
+  // everything else is shown as written.
+  let shown = String(data.body ?? '');
+  if (/\.json$/i.test(String(data.uri ?? ''))) {
+    try { shown = JSON.stringify(JSON.parse(shown), null, 2); } catch { /* leave it as it came */ }
+  }
+  const lines = data.binary === true ? [] : shown.split('\n');
 
-  return <div style={{ marginTop: 6 }}>
-    {diff === undefined
-      ? <div style={{ fontSize: 11, opacity: 0.7, marginBottom: 6 }}>{t('bodyNoPrev')}</div>
-      : <div style={{ fontSize: 11, opacity: 0.75, marginBottom: 6 }}>
-          {t('bodyPrev')}: <span style={{ color: '#3fb950' }}>+{moved.added}</span>{' '}
-          <span style={{ color: '#f85149' }}>−{moved.removed}</span>
-        </div>}
-    <div style={{ maxHeight: 260, overflow: 'auto', border: LINE, borderRadius: 6, padding: '4px 0' }}>
-      {(diff ?? data.body.split('\n').map((text) => ({ kind: 'same', text })))
-        .map((l, i) => line(l.kind, l.text, i))}
+  return <div style={{ display: 'flex', gap: 10, marginTop: 6, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+    {Array.isArray(tree) && tree.length > 0
+      ? <div style={{ minWidth: 150, maxWidth: 210, maxHeight: 260, overflow: 'auto', border: LINE, borderRadius: 6, padding: '4px 2px' }}>
+          {tree.map((row, i) => <div key={i}
+            onClick={() => {
+              // A directory folds; a file selects. Two jobs, one column, which
+              // is how a tree reads to anyone who has used one.
+              if (row.directory) {
+                setCollapsed((prev) => {
+                  const next = new Set(prev);
+                  if (next.has(row.path)) next.delete(row.path); else next.add(row.path);
+                  return next;
+                });
+              } else {
+                setSelected(row.uri === allFiles?.[0] ? undefined : row.uri);
+              }
+            }}
+            style={{
+              fontFamily: MONO,
+              fontSize: 10.5,
+              padding: '1px 6px 1px ' + (6 + row.depth * 10) + 'px',
+              cursor: 'pointer',
+              opacity: row.directory ? 0.6 : 1,
+              fontWeight: row.directory ? 600 : 400,
+              background: row.uri !== undefined && row.uri === (selected ?? allFiles?.[0]) ? 'color-mix(in srgb, currentColor 12%, transparent)' : 'transparent',
+              borderRadius: 4,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis'
+            }}>{row.directory ? (collapsed.has(row.path) ? '▸ ' : '▾ ') + row.label : row.label}</div>)}
+        </div>
+      : null}
+    <div style={{ flex: 1, minWidth: 260 }}>
+      <div style={{ fontSize: 10.5, opacity: 0.6, marginBottom: 3, fontFamily: MONO, wordBreak: 'break-all' }}>
+        {String(data.uri ?? '').replace(/^skill:\/\//, '')}{' · '}{data.bytes} B
+      </div>
+      {diff === undefined ? null : <div style={{ fontSize: 11, opacity: 0.75, marginBottom: 4 }}>
+        {t('bodyPrev')}: <span style={{ color: '#3fb950' }}>+{moved.added}</span>{' '}
+        <span style={{ color: '#f85149' }}>−{moved.removed}</span>
+      </div>}
+      {diff === undefined && selected === undefined && data.previous === undefined
+        ? <div style={{ fontSize: 11, opacity: 0.6, marginBottom: 4 }}>{t('bodyNoPrev')}</div>
+        : null}
+      {data.binary === true
+        ? <div style={{ fontSize: 11.5, opacity: 0.8 }}>{t('bodyBinary')} · {data.bytes} B</div>
+        : <div style={{ maxHeight: 260, overflow: 'auto', border: LINE, borderRadius: 6 }}>
+            {(diff ?? lines.map((text) => ({ kind: 'same', text }))).map((l, i) => <div key={i} style={{ display: 'flex', background:
+              l.kind === 'added' ? 'color-mix(in srgb, #3fb950 16%, transparent)'
+                : l.kind === 'removed' ? 'color-mix(in srgb, #f85149 16%, transparent)' : 'transparent' }}>
+              <span style={{ fontFamily: MONO, fontSize: 10, opacity: 0.35, minWidth: 30, textAlign: 'right', padding: '0 6px 0 0', userSelect: 'none' }}>{i + 1}</span>
+              <span style={{ fontFamily: MONO, fontSize: 10.5, whiteSpace: 'pre-wrap', flex: 1, opacity: l.kind === 'same' ? 0.8 : 1 }}>
+                {(l.kind === 'added' ? '+ ' : l.kind === 'removed' ? '− ' : '') + l.text}
+              </span>
+            </div>)}
+          </div>}
     </div>
   </div>;
 }

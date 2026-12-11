@@ -1,5 +1,34 @@
 # Changelog
 
+## 3.4.0
+
+A skill is a directory, and the viewer now shows one.
+
+- **Two panes: a tree, and one file at a time.** Files at each level first, then
+  folders; directories fold with a chevron; the open file is highlighted. A flat
+  list was wrong on its face — `references/FORMS.md` and
+  `references/notes/FORMS.md` are different files, and the body is written
+  against that structure.
+- **Any file in the manifest can be inspected, not only the body.** The inspect
+  route takes a `file=` uri, reads it, and verifies the bytes against that entry
+  before showing anything. A uri outside the manifest is refused as a
+  verification failure, which is what the specification says it is.
+- **Line numbers and a diff gutter.** The body of a changed skill shows `+`/`−`
+  per line against the revision last reviewed, not just a count.
+- **Extension decides the presentation**, borrowed from the ecosystem's
+  `registerFileViewer` idea: JSON is re-indented, everything else is shown as
+  written. A binary file is reported by size instead of decoded into mojibake.
+- **Still not an editor.** Read-only is a decision: the content belongs to a
+  server, and editing it would imply an ownership the user does not have.
+- The viewer does not depend on `betterSidebar`. Its `registerFileViewer` keys on
+  a filesystem path and an extension, and this content is a remote `skill://`
+  served by this plugin's own route. Depending on an optional plugin would also
+  mean the core feature disappears when it is not installed.
+
+Verified against a four-file skill: the tree lists all four, a nested file reads
+back verified, and `skill://multi/etc/passwd` is refused as not in the manifest.
+
+## 3.3.0
 ## 3.3.0
 
 The one SHOULD that mattered: judging a skill required seeing it.

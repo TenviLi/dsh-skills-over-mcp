@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { diffLines, diffSummary } from '../src/client/diff.js'
+import { diffLines, diffSummary, fileTree } from '../src/client/diff.js'
 
 describe('diffLines', () => {
   it('says nothing changed for identical text', () => {
@@ -48,5 +48,48 @@ describe('diffLines', () => {
     // ignore the diff.
     const script = diffLines('a\nb\nc', 'a\nb\nc\nd')
     assert.deepEqual(diffSummary(script), { added: 1, removed: 0 })
+  })
+})
+
+describe('fileTree', () => {
+  const uris = [
+    'skill://d/SKILL.md',
+    'skill://d/references/FORMS.md',
+    'skill://d/references/notes/a.md',
+    'skill://d/templates/invoice.md',
+  ]
+
+  it('puts the body first, because it is the entry point', () => {
+    const rows = fileTree(uris, 'skill://d/SKILL.md')
+    assert.equal(rows[0].label, 'SKILL.md')
+    assert.equal(rows[0].uri, 'skill://d/SKILL.md')
+  })
+
+  it('nests files under their directories, at the right depth', () => {
+    const rows = fileTree(uris, 'skill://d/SKILL.md')
+    const forms = rows.find((r) => r.label === 'FORMS.md')
+    const notes = rows.find((r) => r.label === 'notes')
+    const a = rows.find((r) => r.label === 'a.md')
+    assert.equal(forms.depth, 1)
+    assert.equal(notes.depth, 1)
+    assert.equal(a.depth, 2)
+  })
+
+  it('marks directories so they cannot be mistaken for files', () => {
+    const rows = fileTree(uris, 'skill://d/SKILL.md')
+    assert.equal(rows.find((r) => r.label === 'references').directory, true)
+    assert.equal(rows.find((r) => r.label === 'FORMS.md').directory, false)
+  })
+
+  it('lists every file exactly once', () => {
+    const rows = fileTree(uris, 'skill://d/SKILL.md')
+    const files = rows.filter((r) => r.directory === false)
+    assert.equal(files.length, uris.length)
+    assert.deepEqual([...new Set(files.map((f) => f.uri))].length, uris.length)
+  })
+
+  it('survives a manifest with only the body', () => {
+    const rows = fileTree(['skill://d/SKILL.md'], 'skill://d/SKILL.md')
+    assert.deepEqual(rows.map((r) => r.label), ['SKILL.md'])
   })
 })

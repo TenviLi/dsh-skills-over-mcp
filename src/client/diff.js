@@ -60,3 +60,64 @@ export function diffSummary(script) {
     removed: script.filter((line) => line.kind === 'removed').length,
   }
 }
+
+
+/**
+ * Turn a skill's manifest uris into a directory tree for display.
+ *
+ * A skill is a directory, so its inspection view has to show that rather than a
+ * flat list: `references/FORMS.md` and `references/notes/FORMS.md` are different
+ * files, and flattening them hides the structure the body is written against.
+ *
+ * Empty parent directories are kept, because "there is a templates folder" is
+ * itself information when reading a body that says "copy templates/invoice.md".
+ *
+ * @param {string[]} uris - every file uri in the manifest.
+ * @param {string} rootUri - the skill's own `SKILL.md` uri, used to strip the prefix.
+ * @param {Set<string>} [collapsed] - directory paths whose children are hidden.
+ * @returns {Array<{label: string, depth: number, path: string, uri?: string, directory: boolean}>} rows, in display order.
+ */
+export function fileTree(uris, rootUri, collapsed = new Set()) {
+  const root = String(rootUri ?? '').replace(/\/SKILL\.md$/, '/')
+  /** @type {Map<string, Set<string>>} */
+  const dirs = new Map([['', new Set()]])
+  /** @type {Array<{path: string, uri: string}>} */
+  const files = []
+
+  for (const uri of uris) {
+    const path = String(uri).startsWith(root) ? String(uri).slice(root.length) : String(uri)
+    files.push({ path, uri: String(uri) })
+    const parts = path.split('/')
+    for (let i = 1; i < parts.length; i += 1) {
+      const parent = parts.slice(0, i - 1).join('/')
+      const dir = parts.slice(0, i).join('/')
+      if (!dirs.has(dir)) dirs.set(dir, new Set())
+      if (!dirs.has(parent)) dirs.set(parent, new Set())
+      dirs.get(parent).add(dir)
+    }
+  }
+
+  const rows = []
+  const walk = (dir, depth) => {
+    // Files at this level first, then subdirectories: `SKILL.md` is the entry
+    // point and belongs at the top, not below three folders.
+    const mine = files
+      .filter((f) => {
+        const parent = f.path.includes('/') ? f.path.slice(0, f.path.lastIndexOf('/')) : ''
+        return parent === dir
+      })
+      .sort((a, b) => a.path.localeCompare(b.path))
+    for (const file of mine) {
+      rows.push({ label: file.path.split('/').pop() ?? file.path, path: file.path, depth, uri: file.uri, directory: false })
+    }
+    const children = dirs.get(dir) ?? new Set()
+    for (const child of [...children].sort()) {
+      rows.push({ label: child.split('/').pop() ?? child, path: child, depth, directory: true })
+      // A collapsed directory hides its subtree but stays visible itself, which
+      // is how every file tree behaves and what makes a deep skill navigable.
+      if (!collapsed.has(child)) walk(child, depth + 1)
+    }
+  }
+  walk('', 0)
+  return rows
+}

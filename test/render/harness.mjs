@@ -69,6 +69,22 @@ export async function settle() {
 }
 
 /**
+ * Click an element with the state update wrapped in `act`.
+ *
+ * Dispatching outside `act` still fires the handler, but React defers the
+ * re-render, so an assertion that follows sees the old tree. That mistake reads
+ * as "the component does not render" rather than "the test did not flush".
+ *
+ * @param {Element} element - what to click.
+ * @returns {Promise<void>} resolves after the re-render.
+ */
+export async function click(element) {
+  await act(async () => {
+    element.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+  })
+}
+
+/**
  * Load the browser half and mount the section it registers.
  *
  * @param {object} [options] - what to answer instead of the real routes.

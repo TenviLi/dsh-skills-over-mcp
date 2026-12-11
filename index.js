@@ -536,6 +536,7 @@ export async function apply(ctx, config) {
         }
         const url = new URL(req.url ?? SKILL_PATH, 'http://localhost')
         const name = url.searchParams.get('name') ?? ''
+        const wanted = url.searchParams.get('file') ?? undefined
         const candidate = pool.catalog.find((c) => c.name === name)
         if (candidate === undefined) {
           send(res, 404, { ok: false, error: `no skill called ${name} is in the catalog` })
@@ -548,20 +549,42 @@ export async function apply(ctx, config) {
         }
         try {
           const entry = new SkillEntry(candidate.locator.entry)
-          const bytes = await server.readResource(entry.uri)
-          const checked = verifyEntry(entry, bytes)
-          if (!checked.ok) {
-            send(res, 200, { ok: false, name, error: /** @type {any} */ (checked).why, revision: candidate.revision })
+          if (entry.resources === 'dynamic') {
+            send(res, 200, { ok: false, name, error: 'a generated skill has no manifest to read from' })
             return
           }
+          // Any file in the manifest may be inspected, not only the body: a
+          // skill is a directory, and judging one means seeing what is in it.
+          const target = wanted === undefined ? entry.uri : wanted
+          const file = entry.resources.find((r) => r.uri === target)
+          if (file === undefined) {
+            // An unlisted file is a verification failure, not a missing page.
+            send(res, 404, { ok: false, error: `${target} is not in this skill\'s manifest` })
+            return
+          }
+          const bytes = await server.readResource(target)
+          const digest = digestOf(bytes)
+          if (bytes.byteLength !== Number(file.size) || digest !== file.digest) {
+            send(res, 200, { ok: false, name, uri: target, error: 'the bytes do not match the manifest' })
+            return
+          }
+          const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+          // A binary file is shown as its size, not as mojibake: the point of
+          // this view is judgement, and replacement characters judge nothing.
+          const binary = text.includes('\uFFFD') || bytes.byteLength === 0 && false
           send(res, 200, {
             ok: true,
             name,
             server: candidate.locator.server,
-            uri: entry.uri,
+            uri: target,
             revision: revisionOf(entry),
-            body: checked.body,
-            previous: await readSnapshot(pool, candidate.locator.server, candidate.name),
+            files: entry.resources.map((r) => r.uri),
+            binary,
+            bytes: bytes.byteLength,
+            body: binary ? '' : text,
+            ...(target === entry.uri
+              ? { previous: await readSnapshot(pool, candidate.locator.server, candidate.name) }
+              : {}),
           })
         } catch (error) {
           send(res, 400, { ok: false, error: describe(error) })
