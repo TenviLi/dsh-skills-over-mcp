@@ -1,6 +1,6 @@
 {
   "name": "dsh-skills-over-mcp",
-  "version": "3.4.0",
+  "version": "3.5.0",
   "type": "module",
   "exports": {
     ".": "./index.js",

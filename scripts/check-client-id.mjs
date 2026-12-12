@@ -22,6 +22,21 @@ if (match === null) {
   process.exit(1)
 }
 const id = match[2]
+
+// A tree-shaken-away or unimported module builds green and does nothing at
+// runtime, which has already happened once. Each marker is a string that only
+// exists if the client module actually contains that code.
+const MARKERS = {
+  'config-format': 'mcpServers',
+  diff: 'removed',
+  'body-viewer': 'reviewed',
+}
+for (const [name, marker] of Object.entries(MARKERS)) {
+  if (!built.includes(marker)) {
+    console.error(`lib/client.js is missing ${name} (no "${marker}"): the module was not bundled`)
+    process.exit(1)
+  }
+}
 if (id !== manifest.name) {
   console.error(`client module id ${id} is not the package name ${manifest.name}; the module would not load`)
   process.exit(1)

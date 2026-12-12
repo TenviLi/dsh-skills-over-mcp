@@ -1,6 +1,7 @@
 import React from 'react'
 
 import { diffLines, diffSummary, fileTree } from './diff.js'
+import { parseServersText, toCanonical } from './config-format.js'
 
 const NS = 'dsh-skills-over-mcp';
 const DICT = {
@@ -85,6 +86,13 @@ const DICT = {
     unreviewed: '未阅',
     reviewBanner: '项有变化',
     newBanner: '项新增',
+    viewAs: '视图',
+    viewJson: '切到 JSON',
+    viewForm: '切到表单',
+    shapeFull: '完整（本插件）',
+    shapeCanonical: '通用（MCP）',
+    canonicalHint: '通用形态只含连接信息（command/args/env/url/headers），可直接粘贴到其它 MCP 客户端；策略字段（启用、筛选、上限、重试）不会随它走。',
+    canonicalNote: '只含连接：其它客户端能直接用；本机的策略设置不在其中。',
     viewBody: '查看正文',
     bodyTitle: '正文',
     bodyLoading: '读取中…',
@@ -1028,6 +1036,14 @@ function ConfigEditor(props) {
     verifyEveryLoad: config.verifyEveryLoad !== false
   }));
   const [openState, setOpenState] = React.useState(() => servers.length === 0);
+  // The form and the code view are two renderings of one state, so switching
+  // never has to merge anything: both call setServers.
+  const [view, setView] = React.useState('form');
+  const [canonical, setCanonical] = React.useState(false);
+  // Named apart from the `text()` input helper: a state called `text` shadows
+  // it, and every field in the form then fails to render.
+  const [codeText, setCodeText] = React.useState('');
+  const [textError, setTextError] = React.useState();
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState();
   const [adv, setAdv] = React.useState(() => ({
@@ -1135,7 +1151,45 @@ function ConfigEditor(props) {
         opacity: 0.7,
         margin: '6px 0'
       }
-    }}>{t('serversIntro')}</p>}{servers.map((server, index) => <ServerForm {...{
+    }}>{t('serversIntro')}</p>}{<div {...{
+        style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }
+      }}>{<span {...{
+          style: { fontSize: 11, opacity: 0.6 }
+        }}>{t('viewAs')}</span>}{<button {...{
+          type: 'button',
+          onClick: () => {
+            // One state, two renderings: switching regenerates the text from
+            // the rows, and editing the text parses straight back into them.
+            if (view === 'form') {
+              setCodeText(JSON.stringify(canonical ? toCanonical(servers) : servers, null, 2));
+              setTextError(undefined);
+            }
+            setView(view === 'form' ? 'json' : 'form');
+          },
+          style: { fontSize: 11.5, padding: '2px 10px', cursor: 'pointer' }
+        }}>{view === 'form' ? t('viewJson') : t('viewForm')}</button>}{view === 'json' ? <button {...{
+          type: 'button',
+          title: t('canonicalHint'),
+          onClick: () => {
+            const next = !canonical;
+            setCanonical(next);
+            setCodeText(JSON.stringify(next ? toCanonical(servers) : servers, null, 2));
+          },
+          style: { fontSize: 11.5, padding: '2px 10px', cursor: 'pointer' }
+        }}>{canonical ? t('shapeCanonical') : t('shapeFull')}</button> : null}{view === 'json' && canonical ? <span {...{
+          style: { fontSize: 10.5, opacity: 0.65 }
+        }}>{t('canonicalNote')}</span> : null}</div>}{view === 'json' ? <div style={{ marginTop: 6 }}>{<textarea {...{
+          value: codeText,
+          spellCheck: false,
+          rows: 12,
+          onChange: (e) => {
+            setCodeText(e.target.value);
+            const read = parseServersText(e.target.value);
+            if (read.error === undefined) { setServers(read.servers); setTextError(undefined); }
+            else setTextError(read.error);
+          },
+          style: { ...FIELD, width: '100%', fontFamily: MONO, fontSize: 11, resize: 'vertical' }
+        }} />}{textError === undefined ? null : <div style={{ fontSize: 11, color: '#f85149', marginTop: 3 }}>{textError}</div>}</div> : servers.map((server, index) => <ServerForm {...{
       key: index,
       server,
       index,

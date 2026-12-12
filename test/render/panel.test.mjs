@@ -195,6 +195,34 @@ describe('the configure tab', () => {
     expect(mounted.container.textContent).toContain('nameField')
   })
 
+  it('switches the server list to a code view, and to the portable shape', async () => {
+    mounted = await mountPanel()
+    const [, configure] = [...mounted.container.querySelectorAll('[role="tab"]')]
+    await click(configure)
+
+    const toJson = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'viewJson')
+    expect(toJson).toBeTruthy()
+    await click(toJson)
+
+    const area = mounted.container.querySelector('textarea')
+    expect(area).toBeTruthy()
+    // The toggle lives in the Servers section, so the full shape is the server
+    // rows — including the policy this host applies to them.
+    expect(area.value).toContain('"name"')
+    expect(area.value).toContain('"enabled"')
+
+    const portable = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'shapeFull')
+    expect(portable).toBeTruthy()
+    await click(portable)
+
+    // The portable shape is what another MCP client understands, and it says
+    // that policy did not come along.
+    const after = mounted.container.querySelector('textarea')
+    expect(after.value, 'after=' + after.value.slice(0,80)).toContain('"mcpServers"')
+    expect(after.value).not.toContain('"enabled"')
+    expect(mounted.container.textContent).toContain('canonicalNote')
+  })
+
   it('keeps a save control on screen', async () => {
     mounted = await mountPanel()
     const [, configure] = [...mounted.container.querySelectorAll('[role="tab"]')]

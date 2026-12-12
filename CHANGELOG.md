@@ -1,5 +1,42 @@
 # Changelog
 
+## 3.5.0
+
+A code view for the server list, and a decision about the format.
+
+**The decision, from first principles.** Every MCP client spells servers the same
+way — `{"mcpServers": {"<name>": {command, args, env} | {url, headers}}}` — and
+the reason it is portable is that it says *only how to reach a server*. This
+plugin also carries policy: whether a server is read, which of its skills are
+admitted, what they may cost in context, how failures retry. That policy does not
+travel between hosts and must not: a pasted block should not arrive carrying a
+decision its author never made.
+
+So storage does not change — the array stays, because it is what the `Config`
+schema, the routes and every existing config already use, and changing it would
+buy nothing. What was added:
+
+- **A form/JSON toggle** over the server list. Two renderings of one state: the
+  form edits rows, the code view parses straight back into them, and neither has
+  to merge anything on switch.
+- **Two shapes of JSON.** *Full (this plugin)* is the lossless array, policy
+  included. *Portable (MCP)* is the canonical `mcpServers` block with policy
+  dropped, and the view says so, because an export that silently omitted policy
+  would look complete.
+- **Import accepts either**, plus a bare name map — which is how people usually
+  paste a single server — and reports what it could not read instead of
+  returning silence.
+- Empty collections are dropped from the portable shape: `"args": []` and no
+  `args` mean the same thing, and emitting the noise makes a diff between two
+  hosts look bigger than it is.
+
+**A build guard, because I shipped a silent no-op.** The `config-format` import
+never landed and `tsdown` built happily: 9 KB of absent code, no error. The
+bundle check now asserts a marker string from each client module is present, so a
+module that is imported but not bundled, or written but never imported, fails
+loudly instead of doing nothing.
+
+## 3.4.0
 ## 3.4.0
 
 A skill is a directory, and the viewer now shows one.
