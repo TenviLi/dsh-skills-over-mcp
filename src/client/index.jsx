@@ -1,7 +1,7 @@
 import React from 'react'
 
 import { diffLines, diffSummary, fileTree } from './diff.js'
-import { parseServersText, toCanonical } from './config-format.js'
+import { mergeRows, parseServersText, toCanonical } from './config-format.js'
 
 const NS = 'dsh-skills-over-mcp';
 const DICT = {
@@ -87,6 +87,11 @@ const DICT = {
     reviewBanner: '项有变化',
     newBanner: '项新增',
     viewAs: '视图',
+    shape: '形态',
+    sumAdded: '新增',
+    sumUpdated: '更新',
+    sumKept: '沿用原策略',
+    sumRemoved: '移除',
     viewJson: '切到 JSON',
     viewForm: '切到表单',
     shapeFull: '完整（本插件）',
@@ -1022,6 +1027,34 @@ function ByUri(props) {
       }
     }}>{result.ok === true ? `✓ ${result.server} · ${result.name} · ${result.contentBytes} bytes` : `✗ ${result.error ?? 'refused'}`}</div>}</details>;
 }
+/** A small segmented control: one bordered group, the active segment filled. */
+function Segmented(props) {
+  const { value, options, onChange, label } = props;
+  return <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+    {label === undefined ? null : <span style={{ fontSize: 10.5, opacity: 0.55 }}>{label}</span>}
+    <div style={{
+      display: 'inline-flex',
+      border: LINE,
+      borderRadius: 6,
+      overflow: 'hidden',
+      fontSize: 10.5
+    }}>{options.map(([id, text]) => <button key={id} {...{
+        type: 'button',
+        onClick: () => onChange(id),
+        'aria-pressed': value === id,
+        style: {
+          border: 'none',
+          background: value === id ? 'color-mix(in srgb, currentColor 16%, transparent)' : 'transparent',
+          color: 'inherit',
+          fontWeight: value === id ? 600 : 400,
+          opacity: value === id ? 1 : 0.65,
+          padding: '2px 9px',
+          cursor: 'pointer'
+        }
+      }}>{text}</button>)}</div>
+  </div>;
+}
+
 function ConfigEditor(props) {
   const {
     config,
@@ -1044,6 +1077,8 @@ function ConfigEditor(props) {
   // it, and every field in the form then fails to render.
   const [codeText, setCodeText] = React.useState('');
   const [textError, setTextError] = React.useState();
+  /** What the last successful parse would change, so nothing leaves silently. */
+  const [summary, setSummary] = React.useState();
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState();
   const [adv, setAdv] = React.useState(() => ({
@@ -1151,33 +1186,34 @@ function ConfigEditor(props) {
         opacity: 0.7,
         margin: '6px 0'
       }
-    }}>{t('serversIntro')}</p>}{<div {...{
-        style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }
-      }}>{<span {...{
-          style: { fontSize: 11, opacity: 0.6 }
-        }}>{t('viewAs')}</span>}{<button {...{
-          type: 'button',
-          onClick: () => {
-            // One state, two renderings: switching regenerates the text from
-            // the rows, and editing the text parses straight back into them.
-            if (view === 'form') {
+    }}>{t('serversIntro')}</p>}{(_) => null}{<div {...{
+        style: { display: 'flex', gap: 12, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }
+      }}>{<Segmented {...{
+          value: view,
+          label: t('viewAs'),
+          options: [['form', t('viewForm')], ['json', t('viewJson')]],
+          onChange: (next) => {
+            // One state, two renderings: switching regenerates the text from the
+            // rows, and editing the text merges straight back into them.
+            if (next === 'json' && view === 'form') {
               setCodeText(JSON.stringify(canonical ? toCanonical(servers) : servers, null, 2));
               setTextError(undefined);
+              setSummary(undefined);
             }
-            setView(view === 'form' ? 'json' : 'form');
-          },
-          style: { fontSize: 11.5, padding: '2px 10px', cursor: 'pointer' }
-        }}>{view === 'form' ? t('viewJson') : t('viewForm')}</button>}{view === 'json' ? <button {...{
-          type: 'button',
-          title: t('canonicalHint'),
-          onClick: () => {
-            const next = !canonical;
-            setCanonical(next);
-            setCodeText(JSON.stringify(next ? toCanonical(servers) : servers, null, 2));
-          },
-          style: { fontSize: 11.5, padding: '2px 10px', cursor: 'pointer' }
-        }}>{canonical ? t('shapeCanonical') : t('shapeFull')}</button> : null}{view === 'json' && canonical ? <span {...{
-          style: { fontSize: 10.5, opacity: 0.65 }
+            setView(next);
+          }
+        }} />}{view === 'json' ? <Segmented {...{
+          value: canonical ? 'canonical' : 'full',
+          label: t('shape'),
+          options: [['full', t('shapeFull')], ['canonical', t('shapeCanonical')]],
+          onChange: (next) => {
+            const isCanonical = next === 'canonical';
+            setCanonical(isCanonical);
+            setCodeText(JSON.stringify(isCanonical ? toCanonical(servers) : servers, null, 2));
+            setSummary(undefined);
+          }
+        }} /> : null}{view === 'json' && canonical ? <span {...{
+          style: { fontSize: 10.5, opacity: 0.6, flexBasis: '100%' }
         }}>{t('canonicalNote')}</span> : null}</div>}{view === 'json' ? <div style={{ marginTop: 6 }}>{<textarea {...{
           value: codeText,
           spellCheck: false,
@@ -1185,11 +1221,22 @@ function ConfigEditor(props) {
           onChange: (e) => {
             setCodeText(e.target.value);
             const read = parseServersText(e.target.value);
-            if (read.error === undefined) { setServers(read.servers); setTextError(undefined); }
-            else setTextError(read.error);
+            if (read.error !== undefined) { setTextError(read.error); return; }
+            // Merged, not replaced: a portable block carries only where a server
+            // is, and it must not erase a policy nobody re-decided.
+            const merged = mergeRows(servers, read.servers);
+            setServers(merged.servers);
+            setTextError(undefined);
+            setSummary(merged);
           },
           style: { ...FIELD, width: '100%', fontFamily: MONO, fontSize: 11, resize: 'vertical' }
-        }} />}{textError === undefined ? null : <div style={{ fontSize: 11, color: '#f85149', marginTop: 3 }}>{textError}</div>}</div> : servers.map((server, index) => <ServerForm {...{
+        }} />}{textError === undefined ? null : <div style={{ fontSize: 11, color: '#f85149', marginTop: 3 }}>{textError}</div>}
+          {summary === undefined ? null : <div style={{ fontSize: 10.5, opacity: 0.7, marginTop: 3, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {summary.added.length > 0 ? <span style={{ color: '#3fb950' }}>{t('sumAdded')} {summary.added.length}</span> : null}
+            {summary.updated.length > 0 ? <span>{t('sumUpdated')} {summary.updated.length}</span> : null}
+            {summary.keptPolicy.length > 0 ? <span title={summary.keptPolicy.join(', ')}>{t('sumKept')} {summary.keptPolicy.length}</span> : null}
+            {summary.removed.length > 0 ? <span style={{ color: '#f85149' }} title={summary.removed.join(', ')}>{t('sumRemoved')} {summary.removed.length}</span> : null}
+          </div>}</div> : servers.map((server, index) => <ServerForm {...{
       key: index,
       server,
       index,

@@ -211,7 +211,8 @@ describe('the configure tab', () => {
     expect(area.value).toContain('"name"')
     expect(area.value).toContain('"enabled"')
 
-    const portable = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'shapeFull')
+    // The segmented control labels each option by the shape it selects.
+    const portable = [...mounted.container.querySelectorAll('button')].find((b) => b.textContent === 'shapeCanonical')
     expect(portable).toBeTruthy()
     await click(portable)
 

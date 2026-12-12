@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
-import { fromAnyShape, parseServersText, toCanonical, toCanonicalServer } from '../src/client/config-format.js'
+import { fromAnyShape, mergeRows, parseServersText, toCanonical, toCanonicalServer } from '../src/client/config-format.js'
 
 describe('toCanonicalServer', () => {
   it('keeps the connection and drops the policy', () => {
@@ -91,5 +91,47 @@ describe('parseServersText', () => {
     const block = { mcpServers: { remote: { url: 'http://h/mcp', headers: { A: 'b' } } } }
     const read = parseServersText(JSON.stringify(block))
     assert.deepEqual(read.servers, [{ name: 'remote', url: 'http://h/mcp', headers: { A: 'b' } }])
+  })
+})
+
+describe('mergeRows', () => {
+  const existing = [
+    { name: 'a', url: 'http://old/mcp', enabled: false, maxSkills: 5, exclude: ['tmp-*'] },
+    { name: 'b', command: 'npx', include: ['x-*'] },
+  ]
+
+  it('takes the pasted connection and keeps the policy it did not mention', () => {
+    const merged = mergeRows(existing, [{ name: 'a', url: 'http://new/mcp' }])
+    assert.deepEqual(merged.servers[0], {
+      name: 'a', url: 'http://new/mcp', enabled: false, maxSkills: 5, exclude: ['tmp-*'],
+    })
+    assert.deepEqual(merged.keptPolicy, ['a'])
+  })
+
+  it('lets the pasted value win where it speaks', () => {
+    const merged = mergeRows(existing, [{ name: 'a', url: 'http://new/mcp', enabled: true }])
+    assert.equal(merged.servers[0].enabled, true)
+    assert.equal(merged.servers[0].maxSkills, 5)
+  })
+
+  it('adds a name it has never seen, with no invented policy', () => {
+    const merged = mergeRows(existing, [{ name: 'c', url: 'http://c/mcp' }])
+    assert.deepEqual(merged.added, ['c'])
+    assert.deepEqual(merged.servers.find((s) => s.name === 'c'), { name: 'c', url: 'http://c/mcp' })
+  })
+
+  it('removes a name the text no longer mentions, and says so', () => {
+    const merged = mergeRows(existing, [{ name: 'a', url: 'http://new/mcp' }])
+    assert.deepEqual(merged.removed, ['b'])
+  })
+
+  it('reports the counts a caller needs to avoid a silent change', () => {
+    const merged = mergeRows(existing, [
+      { name: 'a', url: 'http://new/mcp' },
+      { name: 'c', url: 'http://c/mcp' },
+    ])
+    assert.deepEqual(merged.added, ['c'])
+    assert.deepEqual(merged.updated, ['a'])
+    assert.deepEqual(merged.removed, ['b'])
   })
 })

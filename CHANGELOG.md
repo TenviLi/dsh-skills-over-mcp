@@ -1,5 +1,30 @@
 # Changelog
 
+## 3.6.0
+
+Two answers to "does importing overwrite my settings?" — one was a real defect.
+
+**The defect.** The JSON view replaced the whole list on every keystroke. Paste a
+portable block carrying only `url` and you lost every other server *and* the
+policy on the one you pasted — silently, because the field simply vanished.
+
+**The rule now.** A pasted block says *where* a server is; this host already knows
+*how it treats it*. So a merge: for a name that exists, the pasted value wins
+where it speaks and the existing policy fills what it does not mention. A pasted
+`url` moves the server; `enabled: false`, `maxSkills`, `exclude` survive a paste
+that never mentioned them. A name the text stops mentioning is still removed —
+the code view is an editor of the whole list — but the view reports what changed
+before you save: `added / updated / policy kept / removed`, with the names on
+hover.
+
+- **The switcher is a segmented control**, not three large buttons: one small
+  bordered group, the active segment filled, `视图 表单|JSON` and — inside JSON —
+  `形态 完整|通用`. Options are labelled by what they select, which is why the
+  old labels read backwards once they became options.
+- The shape note no longer competes for space: it sits under the switcher, and
+  says in one line that portable means connection only.
+
+## 3.5.0
 ## 3.5.0
 
 A code view for the server list, and a decision about the format.

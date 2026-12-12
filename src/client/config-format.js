@@ -137,6 +137,59 @@ function normalizeRow(block, name) {
 }
 
 /**
+ * Apply a pasted list onto the rows already held, without erasing policy.
+ *
+ * The rule this enforces: a portable block says **where** a server is, and this
+ * host already knows **how it treats it**. Pasting must not silently undo a
+ * decision nobody re-made — so for a name that already exists, the existing
+ * policy fills every field the pasted block does not mention, and the pasted
+ * value wins where it speaks.
+ *
+ * Names absent from the pasted list are removed, because the code view is an
+ * editor of the whole list and a deletion typed there is a deletion. What the
+ * caller must do is report the counts, so nothing leaves silently.
+ *
+ * @param {Array<Record<string, any>>} existing - rows currently held.
+ * @param {Array<Record<string, any>>} incoming - rows parsed from the text.
+ * @returns {{servers: Array<Record<string, any>>, added: string[], updated: string[], removed: string[], keptPolicy: string[]}} the merged rows and what changed.
+ */
+export function mergeRows(existing, incoming) {
+  const before = new Map()
+  for (const row of Array.isArray(existing) ? existing : []) {
+    if (typeof row?.name === 'string' && row.name !== '') before.set(row.name, row)
+  }
+  const servers = []
+  const added = []
+  const updated = []
+  const keptPolicy = []
+  for (const row of Array.isArray(incoming) ? incoming : []) {
+    const name = typeof row?.name === 'string' ? row.name : ''
+    if (name === '') continue
+    const previous = before.get(name)
+    if (previous === undefined) {
+      added.push(name)
+      servers.push(row)
+      continue
+    }
+    // Existing policy first, incoming on top: a field the block mentions is the
+    // user's newer intent; a field it omits is not an instruction to forget.
+    /** @type {Record<string, any>} */
+    const merged = { ...previous }
+    for (const key of POLICY) if (!(key in previous)) delete merged[key]
+    for (const [key, value] of Object.entries(row)) {
+      if (value !== undefined) merged[key] = value
+    }
+    const preserved = POLICY.filter((key) => key in previous && !(key in row))
+    if (preserved.length > 0) keptPolicy.push(name)
+    updated.push(name)
+    servers.push(merged)
+  }
+  const kept = new Set(servers.map((row) => row.name))
+  const removed = [...before.keys()].filter((name) => !kept.has(name))
+  return { servers, added, updated, removed, keptPolicy }
+}
+
+/**
  * Parse the text of the code view.
  * @param {string} text - what the user typed.
  * @returns {{servers?: Array<Record<string, any>>, shape?: string, error?: string}} rows, or why it did not parse.
