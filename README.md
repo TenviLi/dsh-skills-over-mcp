@@ -81,7 +81,7 @@ dsh plugin --profile web add github:TenviLi/dsh-skills-over-mcp
 | `allowDynamic` | `false` | 允许**用户**加载生成型技能；模型永远不能自己开始用它 |
 | `newSkills` | `'review'` | 信任策略：`trust` 全不拦；`review` 不拦但标记新/未阅；`pin` 逐版本等批准（旧值 `on`→`trust`、`quarantine`→`pin`） |
 | `maxSkillBytes` | `65536` | 正文超过这个就拒绝加载——正文直接进上下文 |
-| `cacheDir` | `$DSH_HOME/mcp-skill-cache` | 文件写到哪；没有 profile 时用临时目录 |
+| `cacheDir` | `$DSH_HOME/mcp-skill-cache` | 文件写到哪；`DSH_HOME` 未设置时在 `~/.dsh/mcp-skill-cache` |
 | `cacheMaxBytes` | `268435456` | 缓存上限，超了按 **LRU** 逐出最久未写的技能；`0` 不限制 |
 | `refreshMs` | `300000` | 服务器没给 `ttlMs` 时的回读间隔 |
 | `catalogCacheMs` | `30000` | 目录最多复用多久不再问服务器；`0` 关闭复用。**取它与服务器 `ttlMs` 的较小值** |

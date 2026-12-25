@@ -16,7 +16,7 @@ import { chmod, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'no
 import Schema from '@deepseek-ai/schemastery'
 
 import { Audit } from './audit.js'
-import { homedir, tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 
 import { McpError, SKILLS_EXTENSION, SkillEntry, SkillsServer, digestOf, parseFrontMatter, verifyEntry } from './mcp.js'
@@ -80,11 +80,17 @@ const DEFAULT_DESCRIPTION_MAX = 1024
  * already been checked against the digest its catalog entry promised, and a
  * file whose check fails is never written.
  */
-function defaultCacheDir() {
-  const home = process.env.DSH_HOME
-  return home === undefined || home === ''
-    ? join(tmpdir(), 'dsh-mcp-skill-cache')
-    : join(home, 'mcp-skill-cache')
+export function defaultCacheDir() {
+  // DSH resolves its home as $DSH_HOME, else ~/.dsh. A profile-launched host
+  // process does not necessarily carry DSH_HOME in its environment (dsh-tui's
+  // does not), so the temporary directory is not a stand-in for "no profile":
+  // it would put the cache, the approvals and the saved settings somewhere
+  // that gets cleaned without warning.
+  const configured = process.env.DSH_HOME
+  const home = configured === undefined || configured.trim() === ''
+    ? join(homedir(), '.dsh')
+    : configured.trim()
+  return join(home, 'mcp-skill-cache')
 }
 
 /** The front-end field a skill uses to say the model must not start it by itself. */
@@ -722,7 +728,7 @@ export const Config = Schema.object({
   maxSkillBytes: Schema.natural().default(65_536).description('Refuse to load a skill whose body is larger than this; the body goes straight into the context.'),
   allowPrefetch: Schema.boolean().default(false).description('Offer the prefetch action. It retrieves files ahead of need, which SEP-2640 forbids of a host; it is only usable when you turn it on deliberately.'),
   cacheMaxBytes: Schema.natural().default(268_435_456).description('How large the materialized cache may grow before the least recently used skill is dropped; 0 keeps it unbounded.'),
-  cacheDir: Schema.string().description('Where those files are written; empty uses a default under DSH_HOME.'),
+  cacheDir: Schema.string().description('Where those files are written; empty uses the DSH home ($DSH_HOME, else ~/.dsh).'),
   refreshMs: Schema.natural().default(300_000).description('Re-read interval when a server sends no `ttlMs`.'),
   catalogCacheMs: Schema.natural().default(30_000).description('How long a catalog may be reused without asking the server again, whatever `ttlMs` it sent; 0 disables the reuse.'),
   descriptionMaxChars: Schema.natural().default(1024).description('How much of each description reaches the catalog.'),
