@@ -8,6 +8,8 @@
  */
 
 import assert from 'node:assert/strict'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import * as plugin from '../index.js'
@@ -70,5 +72,39 @@ describe('the verification policy', () => {
 
   it('lets a deployment turn it off explicitly', () => {
     assert.equal(plugin.Config({ verifyEveryLoad: false }).verifyEveryLoad, false)
+  })
+})
+
+describe('the default cache directory', () => {
+  /** @param {string | undefined} value */
+  function withDshHome(value, run) {
+    const before = process.env.DSH_HOME
+    if (value === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = value
+    try {
+      run()
+    } finally {
+      if (before === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = before
+    }
+  }
+
+  it('sits under DSH_HOME when the environment sets one', () => {
+    const home = join(tmpdir(), 'dsh-home-test')
+    withDshHome(home, () => {
+      assert.equal(plugin.defaultCacheDir(), join(home, 'mcp-skill-cache'))
+    })
+  })
+
+  it('falls back to ~/.dsh, not the temporary directory, when DSH_HOME is unset or blank', () => {
+    // A profile-launched host can lack DSH_HOME in its process environment
+    // (dsh-tui's does), while DSH itself still resolves its home as ~/.dsh.
+    // The cache, approvals and saved settings must not move into a directory
+    // that gets cleaned without warning.
+    for (const value of [undefined, '', '   ']) {
+      withDshHome(value, () => {
+        assert.equal(plugin.defaultCacheDir(), join(homedir(), '.dsh', 'mcp-skill-cache'))
+      })
+    }
   })
 })

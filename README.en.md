@@ -81,7 +81,7 @@ One row per server. A `url` for Streamable HTTP, or a `command` for stdio:
 | `allowDynamic` | `false` | Let the **user** load a generated skill; the model never starts one |
 | `newSkills` | `'review'` | Trust policy: `trust` never gates, `review` marks without gating, `pin` waits for each revision (old `on`→`trust`, `quarantine`→`pin`) |
 | `maxSkillBytes` | `65536` | Refuse a body larger than this — the body goes straight into the context |
-| `cacheDir` | `$DSH_HOME/mcp-skill-cache` | Where those files go; a temporary directory without a profile |
+| `cacheDir` | `$DSH_HOME/mcp-skill-cache` | Where those files go; in `~/.dsh/mcp-skill-cache` when `DSH_HOME` is unset |
 | `cacheMaxBytes` | `268435456` | Ceiling for the cache; the least recently written skill is dropped past it. `0` is unbounded |
 | `refreshMs` | `300000` | Re-read interval when a server sends no `ttlMs` |
 | `catalogCacheMs` | `30000` | The longest a catalog is reused without asking again; `0` disables reuse. **The lower of this and the server's `ttlMs`** |
