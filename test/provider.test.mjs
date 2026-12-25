@@ -214,10 +214,26 @@ describe('the provider against a live fake server', () => {
 
     assert.equal(definition.name, 'demo-demo')
     assert.equal(definition.resourceBase.kind, 'directory')
-    assert.equal(definition.content.trim().startsWith('# Demo'), true)
+    assert.match(definition.content, /^<!-- served by the MCP server "demo" as skill:\/\/demo\/SKILL\.md; verified against its manifest on this load -->\n+# Demo/)
+    assert.equal(definition.metadata['x-mcp-origin'], 'demo')
+    assert.equal(definition.metadata['x-mcp-uri'], 'skill://demo/SKILL.md')
 
     const written = await readFile(join(definition.resourceBase.path, 'references/notes.md'), 'utf8')
     assert.equal(written, NOTES)
+  })
+
+  it('marks the body with its origin even when the namespace is off', async () => {
+    // Without the name prefix the body is the only place left that says which
+    // server the skill came from, so the first line has to carry it.
+    const { provider } = await activate({ ...withServer(server.url), cacheDir, namespace: false })
+    const observation = await provider.list({})
+    const candidate = (Array.isArray(observation) ? observation : observation.candidates)[0]
+    const definition = await provider.get(candidate, {})
+
+    assert.equal(definition.name, 'demo')
+    assert.match(definition.content, /^<!-- served by the MCP server "demo" as skill:\/\/demo\/SKILL\.md; verified against its manifest on this load -->\n+# Demo/)
+    assert.equal(definition.metadata['x-mcp-origin'], 'demo')
+    assert.equal(definition.metadata['x-mcp-uri'], 'skill://demo/SKILL.md')
   })
 
   it('lists without reading any skill file, as the conformance suite requires of a host', async () => {

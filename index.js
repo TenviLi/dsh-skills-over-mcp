@@ -1514,8 +1514,8 @@ async function loadSkill(pool, candidate, options) {
       ...(dir === undefined
         ? candidate.resourceBase === undefined ? {} : { resourceBase: candidate.resourceBase }
         : { path: join(dir, 'SKILL.md'), resourceBase: { kind: 'directory', path: dir } }),
-      content: checked.body,
-      metadata: entry.frontmatter,
+      content: `<!-- served by the MCP server "${locator.server}" as ${entry.uri}; verified against its manifest on this load -->\n\n${checked.body}`,
+      metadata: { ...entry.frontmatter, 'x-mcp-origin': locator.server, 'x-mcp-uri': entry.uri },
     }
   } catch (error) {
     if (typeof candidate?.name === 'string') note(pool, candidate.name, 'refusal')
